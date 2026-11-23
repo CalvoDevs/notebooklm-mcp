@@ -36,6 +36,9 @@ function fakePage(home, url, question, language = "en") {
   let homeRedirect;
   let listed = [];
   let onFill = () => {};
+  let delayedEnable = false;
+  let enabledAfterInput = false;
+  let afterInputTick;
   let onPaste = () => {};
   let editorControls;
   let insertPolls = 0;
@@ -62,7 +65,14 @@ function fakePage(home, url, question, language = "en") {
   class Textarea {
     get value() { return this.text ?? ""; }
     set value(text) { this.text = text; }
-    dispatchEvent() { events.push(["fill", this.value]); onFill(); }
+    dispatchEvent() {
+      events.push(["fill", this.value]);
+      onFill();
+      if (delayedEnable && afterInputTick) setTimeout(() => {
+        afterInputTick(this);
+        enabledAfterInput = true;
+      }, 0);
+    }
   }
   const field = () => Object.assign(new Textarea(), node());
   const prompt = field();
@@ -73,7 +83,8 @@ function fakePage(home, url, question, language = "en") {
   const sources = [];
   let send = () => reply("The fixture is blue.");
   const submit = button("", () => { events.push("send"); send(); }, { aria: labels.send });
-  submit.matches = (selector) => selector.includes(":disabled") && !prompt.value;
+  submit.matches = (selector) => selector.includes(":disabled") &&
+    (delayedEnable ? !enabledAfterInput : !prompt.value);
   const chatButtons = [submit];
   const chatForm = node({ querySelectorAll: (s) => s === "button" ? chatButtons : [] });
   prompt.closest = (s) => s === "form" ? chatForm : null;
@@ -112,6 +123,7 @@ function fakePage(home, url, question, language = "en") {
         world['[role="dialog"]'] = [];
       }
     });
+    insert.matches = (selector) => selector.includes(":disabled") && delayedEnable && !enabledAfterInput;
     world['[role="dialog"]'] = [node({ querySelectorAll: (s) => {
       const [fields, buttons] = editorControls?.(insertPolls) ?? [1, 1];
       return s === "textarea" ? Array(fields).fill(pasted) : [
@@ -131,7 +143,7 @@ function fakePage(home, url, question, language = "en") {
     if (!chooserPolls) chooser();
   }
   const locationObject = { get href() { return location; } };
-  function evaluate(fn, arg) {
+  async function evaluate(fn, arg) {
     if (arg?.operation === "create") {
       createPolls++;
       if (createControls) world.button = Array.from({ length: createControls(createPolls) }, () => button(labels.create, create));
@@ -142,7 +154,7 @@ function fakePage(home, url, question, language = "en") {
     const saved = keys.map((key) => Object.getOwnPropertyDescriptor(globalThis, key));
     const values = [locationObject, { querySelectorAll: (selector) => world[selector] ?? [] }, Textarea, () => ({ visibility: "visible" })];
     for (const [i, key] of keys.entries()) Object.defineProperty(globalThis, key, { value: values[i], configurable: true });
-    try { return fn(arg); }
+    try { return await fn(arg); }
     finally {
       for (const [i, key] of keys.entries()) {
         if (saved[i]) Object.defineProperty(globalThis, key, saved[i]);
@@ -175,7 +187,7 @@ function fakePage(home, url, question, language = "en") {
     },
     evaluate: async (fn, arg) => evaluate(fn, arg),
     async evaluateHandle(fn, arg) {
-      const state = evaluate(fn, arg);
+      const state = await evaluate(fn, arg);
       return { evaluate: async (cb, input) => evaluate((args) => cb(state, args), input), async dispose() {} };
     },
   };
@@ -193,6 +205,8 @@ function fakePage(home, url, question, language = "en") {
     setOnPaste: (fn) => { onPaste = fn; },
     setEditorControls: (fn) => { editorControls = fn; }, insertPolls: () => insertPolls,
     dropInsert: () => { editorControls = () => [1, 0]; },
+    setDelayedEnable: (fn) => { delayedEnable = true; enabledAfterInput = false; afterInputTick = fn; },
+    replacePrompt: () => { world["textarea.query-box-input"] = [field()]; },
     setOnFill: (fn) => { onFill = fn; }, duplicateSend: () => chatButtons.push(Object.assign({}, submit)),
     removeChatSend: () => { chatButtons.length = 0; world.button = [otherSend]; },
   };
@@ -612,6 +626,52 @@ test("insert stops on ambiguous controls or when the input handler removes Inser
     assert.deepEqual(await f.browser.createNotebook("Fixture"), { status: "ui_unavailable", notebookId: id, source: "not_attempted" });
     assert.equal(f.insertPolls(), 1);
     assert.deepEqual(f.events, counts[0] === 1 ? [home, "create", "paste", ["fill", "Fixture"]] : [home, "create", "paste"]);
+  }
+});
+
+test("Insert and Send each write and click once when enabled on a later tick", async (t) => {
+  const f = await fixture(t, "es", chooserTiming);
+  f.setDelayedEnable(() => {});
+  const creation = await f.browser.createNotebook("Fixture");
+  f.setDelayedEnable(() => {});
+  const ask = await f.browser.askNotebook(id, question);
+  assert.deepEqual([creation, ask], [
+    { status: "ok", notebookId: id, source: "confirmed" },
+    { status: "ok", notebookId: id, submission: "confirmed", answer: "The fixture is blue.", truncated: false },
+  ]);
+  assert.deepEqual(f.events, [home, "create", "paste", ["fill", "Fixture"], "insert", ["fill", question], "send"]);
+});
+
+test("Insert and Send that never enable do not click or report a mutation", async (t) => {
+  const f = await fixture(t, "es", { ...chooserTiming, timeoutMs: 5_000 });
+  f.setDelayedEnable();
+  assert.deepEqual(await f.browser.createNotebook("Fixture"), { status: "ui_unavailable", notebookId: id, source: "not_attempted" });
+  assert.deepEqual(f.events, [home, "create", "paste", ["fill", "Fixture"]]);
+  const chat = await fixture(t, "es", { ...chooserTiming, timeoutMs: 5_000 });
+  assert.deepEqual(await chat.browser.createNotebook(), { status: "ok", notebookId: id, source: "not_requested" });
+  chat.setDelayedEnable();
+  assert.deepEqual(await chat.browser.askNotebook(id, question), { status: "ui_unavailable", notebookId: id, submission: "not_attempted" });
+  assert.deepEqual(chat.events, [home, "create", "close-dialog", ["fill", question]]);
+});
+
+test("a late field, value, or target change prevents the click even if the button enables", async (t) => {
+  for (const change of ["field", "value", "target"]) {
+    const f = await fixture(t, "es", chooserTiming);
+    if (change === "field") {
+      assert.deepEqual(await f.browser.createNotebook(), { status: "ok", notebookId: id, source: "not_requested" });
+      f.setDelayedEnable(f.replacePrompt);
+      assert.deepEqual(await f.browser.askNotebook(id, question), { status: "ui_unavailable", notebookId: id, submission: "not_attempted" });
+      assert.deepEqual(f.events, [home, "create", "close-dialog", ["fill", question]]);
+    } else {
+      f.setDelayedEnable((field) => {
+        if (change === "value") field.value = "changed";
+        else f.setLocation("https://example.invalid/");
+      });
+      assert.deepEqual(await f.browser.createNotebook("Fixture"), {
+        status: change === "value" ? "ui_unavailable" : "untrusted_target", notebookId: id, source: "not_attempted",
+      });
+      assert.deepEqual(f.events, [home, "create", "paste", ["fill", "Fixture"]]);
+    }
   }
 });
 

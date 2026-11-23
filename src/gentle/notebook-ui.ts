@@ -11,9 +11,9 @@ export function validText(value: unknown, limit: number): value is string {
 
 type Operation = "create" | "paste" | "insert" | "dismiss" | "send" | "sources";
 
-// Runs in the top-level document. Resolve unique controls and check the exact URL
-// in the same browser task as the action. Never retry a click or use fallbacks.
-export function notebookUi({ href, alternateHref, addSourceSuffix, operation, text, expires }: {
+// Runs in the top-level document. Revalidate unique controls and the exact URL
+// in the same browser task as the click. Never retry a click or use fallbacks.
+export async function notebookUi({ href, alternateHref, addSourceSuffix, operation, text, expires }: {
   href: string; alternateHref?: string; addSourceSuffix: string; operation: Operation; text?: string; expires: number;
 }) {
   const result = (state: "ready" | "missing" | "unavailable" | "redirect" | "expired", attempted = false) => ({
@@ -110,19 +110,27 @@ export function notebookUi({ href, alternateHref, addSourceSuffix, operation, te
     if (!allowed()) return result(atTarget() ? "expired" : "redirect");
     setValue.call(input, text);
     input.dispatchEvent(new Event("input", { bubbles: true }));
-    // An input handler may move the page, replace the controls, or leave submit disabled.
-    const currentDialogs = query(document, '[role="dialog"]');
-    const field = operation === "send" ? chatInput() : dialog && one(query(dialog, "textarea"));
-    const current = operation === "send" && currentDialogs.length === 0 && form && chatForm(field) === form
-      ? chatSend(form)
-      : operation === "insert" && dialog && one(currentDialogs) === dialog &&
-        query(document, ".single-source-container").length === 0 && named(dialog, insert);
-    if (!atTarget()) return result("redirect");
-    if (current !== button || field !== input || input.value !== text) return result(blocked);
-    if (operation === "send") {
-      const currentTurns = query(document, ".from-user-container, .to-user-container");
-      if (currentTurns.length !== prior.length || prior.some((node, index) =>
-        currentTurns[index] !== node || (node as HTMLElement).innerText !== priorTexts[index])) return result("missing");
+    // The UI may enable submit on a later tick. Only wait for the same controls;
+    // never write again or accept a replacement field, button, or turn history.
+    const enableBy = Math.min(expires, Date.now() + 3_000);
+    for (;;) {
+      if (!atTarget()) return result("redirect");
+      const currentDialogs = query(document, '[role="dialog"]');
+      const field = operation === "send" ? chatInput() : dialog && one(query(dialog, "textarea"));
+      const current = operation === "send" && currentDialogs.length === 0 && form && chatForm(field) === form
+        ? chatSend(form)
+        : operation === "insert" && dialog && one(currentDialogs) === dialog &&
+          query(document, ".single-source-container").length === 0 && named(dialog, insert);
+      if (current !== button || field !== input || input.value !== text || !enabled(input) || input.readOnly) return result(blocked);
+      if (operation === "send") {
+        const currentTurns = query(document, ".from-user-container, .to-user-container");
+        if (currentTurns.length !== prior.length || prior.some((node, index) =>
+          currentTurns[index] !== node || (node as HTMLElement).innerText !== priorTexts[index])) return result(blocked);
+      }
+      const remaining = enableBy - Date.now();
+      if (remaining <= 0) return result(blocked);
+      if (enabled(button)) break;
+      await new Promise<void>((resolve) => setTimeout(resolve, Math.min(25, remaining)));
     }
   }
   if (!enabled(button)) return result(blocked);
@@ -133,7 +141,7 @@ export function notebookUi({ href, alternateHref, addSourceSuffix, operation, te
 
 // The handle retains the pre-click DOM node identities in the same document.
 // A rerender that replaces history is inconclusive, even if all texts match.
-export function inspectTurn(state: ReturnType<typeof notebookUi>, { href, alternateHref, question, limit }: {
+export function inspectTurn(state: Awaited<ReturnType<typeof notebookUi>>, { href, alternateHref, question, limit }: {
   href: string; alternateHref: string; question: string; limit: number;
 }) {
   const result = (matched: boolean, answer = "", truncated = false, refused = false) => ({

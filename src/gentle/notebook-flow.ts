@@ -188,7 +188,7 @@ export function notebookFlow(
     const fail = (status: Failure): AskResult => ({ status, notebookId: id, submission });
     if (!target.matches(page.url())) return { status: targetFailure(page.url()), submission };
     const { run, wait, ui, expires } = budget();
-    let state: Awaited<ReturnType<typeof page.evaluateHandle<ReturnType<typeof notebookUi>, Parameters<typeof notebookUi>[0]>>> | undefined;
+    let state: Awaited<ReturnType<typeof page.evaluateHandle<Awaited<ReturnType<typeof notebookUi>>, Parameters<typeof notebookUi>[0]>>> | undefined;
     try {
       const dismiss = await ui(target, "dismiss");
       const dismissFailure = redirected(target, dismiss.href);
