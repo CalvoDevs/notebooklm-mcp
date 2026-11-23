@@ -38,6 +38,7 @@ function fakePage(home, url, question, language = "en") {
   let onFill = () => {};
   let onPaste = () => {};
   let chooserPolls = 0;
+  let chooserOnNavigation;
   const create = () => {
     events.push("create");
     location = createTarget;
@@ -148,7 +149,15 @@ function fakePage(home, url, question, language = "en") {
       if (remainingLocations.length) location = remainingLocations.shift();
       return location;
     },
-    async goto(target) {
+    async goto(target, options) {
+      if (chooserOnNavigation && target !== home) {
+        events.push(["navigate-chooser", target, options.waitUntil]);
+        assert.equal(options.waitUntil, "domcontentloaded");
+        assert.ok(options.timeout > 0);
+        location = chooserOnNavigation.destination ?? target;
+        if (chooserOnNavigation.show) chooser();
+        return;
+      }
       events.push(target);
       location = target === home ? homeRedirect ?? target : target;
       world = {
@@ -173,7 +182,9 @@ function fakePage(home, url, question, language = "en") {
     setTarget: (target) => { createTarget = target; }, setPostClickLocations: (urls) => { postClickLocations = urls; },
     setSourceMode: (mode) => { sourceMode = mode; },
     setLocation: (target) => { location = target; }, setListed: (links) => { listed = links; },
-    delayChooser: (polls) => { chooserPolls = polls; }, setOnPaste: (fn) => { onPaste = fn; },
+    delayChooser: (polls) => { chooserPolls = polls; },
+    setChooserNavigation: (options) => { chooserPolls = Infinity; chooserOnNavigation = options; },
+    setOnPaste: (fn) => { onPaste = fn; },
     setOnFill: (fn) => { onFill = fn; }, duplicateSend: () => chatButtons.push(Object.assign({}, submit)),
     removeChatSend: () => { chatButtons.length = 0; world.button = [otherSend]; },
   };
@@ -181,12 +192,12 @@ function fakePage(home, url, question, language = "en") {
 
 const flowTiming = { timeoutMs: 40, intervalMs: 1 };
 
-async function fixture(t, language) {
+async function fixture(t, language, timing = flowTiming) {
   const root = await mkdtemp(join(tmpdir(), "gentle-flow-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const fake = fakePage(home, url, question, language);
   const browser = await launchGentleBrowser({ profileRoot: join(root, "profile"), executablePath: join(root, "fake") },
-    async () => ({ pages: () => [fake.page], async close() {} }), flowTiming);
+    async () => ({ pages: () => [fake.page], async close() {} }), timing);
   t.after(() => browser.close());
   return { ...fake, browser };
 }
@@ -429,6 +440,42 @@ test("creating is not a dashboard, standalone navigation target, or ask target",
   assert.deepEqual(await f.browser.openNotebook(id), { status: "untrusted_target" });
   assert.deepEqual(await f.browser.askNotebook(id, question), { status: "untrusted_target", submission: "not_attempted" });
   assert.deepEqual(f.events, [home, "create"]);
+});
+
+const chooserTiming = { ...flowTiming, timeoutMs: 100, chooserWaitMs: 15 };
+const chooserNavigation = ["navigate-chooser", url + addSource, "domcontentloaded"];
+
+test("an empty plain landing opens its chooser once and confirms the pasted source", async (t) => {
+  const f = await fixture(t, "en", chooserTiming);
+  f.setChooserNavigation({ show: true });
+  assert.deepEqual(await f.browser.createNotebook("Fixture"), { status: "ok", notebookId: id, source: "confirmed" });
+  assert.deepEqual(f.events, [home, "create", chooserNavigation, "paste", ["fill", "Fixture"], "insert"]);
+});
+
+test("a chooser that appears on the plain page needs no additional navigation", async (t) => {
+  const f = await fixture(t, "en", chooserTiming);
+  f.delayChooser(3);
+  assert.deepEqual(await f.browser.createNotebook("Fixture"), { status: "ok", notebookId: id, source: "confirmed" });
+  assert.deepEqual(f.events, [home, "create", "paste", ["fill", "Fixture"], "insert"]);
+});
+
+test("chooser navigation redirects are untrusted and preserve the ID without granting ask access", async (t) => {
+  for (const destination of [`${home}trynow`, `https://example.invalid/`, `${home}notebook/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee`]) {
+    const f = await fixture(t, "en", chooserTiming);
+    f.setChooserNavigation({ destination, show: true });
+    assert.deepEqual(await f.browser.createNotebook("Fixture"), { status: "untrusted_target", notebookId: id, source: "not_attempted" });
+    assert.deepEqual(await f.browser.askNotebook(id, question), { status: "not_created_here", submission: "not_attempted" });
+    assert.deepEqual(f.events, [home, "create", chooserNavigation]);
+  }
+});
+
+test("a chooser still absent after navigation to the add-source URL times out with the ID", async (t) => {
+  const f = await fixture(t, "en", chooserTiming);
+  // A same-notebook redirect back to plain must not trigger another goto.
+  f.setChooserNavigation({ destination: url });
+  assert.deepEqual(await f.browser.createNotebook("Fixture"), { status: "timeout", notebookId: id, source: "not_attempted" });
+  assert.deepEqual(await f.browser.askNotebook(id, question), { status: "not_created_here", submission: "not_attempted" });
+  assert.deepEqual(f.events, [home, "create", chooserNavigation]);
 });
 
 test("create accepts the exact add-source variant and waits for the chooser", async (t) => {

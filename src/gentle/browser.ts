@@ -40,7 +40,7 @@ function browserError(code: string, message: string): Error {
 export async function launchGentleBrowser(
   config: GentleBrowserConfig,
   launch: Launch = (profile, options) => chromium.launchPersistentContext(profile, options),
-  timing: FlowTiming = { timeoutMs: 45_000, intervalMs: 250 },
+  timing: FlowTiming = { timeoutMs: 45_000, createTimeoutMs: 90_000, intervalMs: 250 },
 ): Promise<GentleBrowser> {
   if (!isAbsolute(config.executablePath)) {
     throw browserError("launch_failed", "Set an absolute path to a sandbox-capable Chromium executable.");

@@ -1,8 +1,9 @@
+import type { Page } from "playwright-core";
 import type { NavigationResult } from "./browser.js";
 import { ADD_SOURCE_SUFFIX, isNotebookId, NOTEBOOK_HOME, notebookLocation } from "./notebook-target.js";
 import { answerLimit, inspectTurn, notebookUi, questionLimit, sourceLimit, validText, type NotebookPage } from "./notebook-ui.js";
 
-export type FlowTiming = { timeoutMs: number; intervalMs: number };
+export type FlowTiming = { timeoutMs: number; intervalMs: number; createTimeoutMs?: number; chooserWaitMs?: number };
 type Failure = Exclude<NavigationResult["status"], "ok"> | "timeout" | "ui_unavailable" | "invalid_input";
 type Pending = "not_attempted" | "unknown";
 export type CreateResult =
@@ -24,13 +25,14 @@ function notebookTarget(href: string) {
 }
 
 export function notebookFlow(
-  page: NotebookPage & { url(): string },
+  page: NotebookPage & Pick<Page, "url" | "goto">,
   openHome: () => Promise<NavigationResult>,
-  { timeoutMs, intervalMs }: FlowTiming,
+  { timeoutMs, intervalMs, createTimeoutMs = timeoutMs, chooserWaitMs = 5_000 }: FlowTiming,
 ) {
   // Only the most recently confirmed notebook is a workflow target. Never
   // navigate to an ID supplied by a tool caller or infer ownership from the URL.
   let created: { id: string; href: string; pendingTurn: boolean } | undefined;
+  const seenCreateIds = new Set<string>();
 
   function redirected(target: ReturnType<typeof notebookTarget>, observedHref: string): Failure | undefined {
     if (!target.matches(observedHref)) return targetFailure(observedHref);
@@ -38,8 +40,8 @@ export function notebookFlow(
     if (!target.matches(current)) return targetFailure(current);
   }
 
-  function budget() {
-    const expires = Date.now() + timeoutMs;
+  function budget(duration = timeoutMs) {
+    const expires = Date.now() + duration;
     const run = async <T>(request: () => Promise<T>): Promise<T> => {
       const remaining = expires - Date.now();
       if (remaining <= 0) throw new Error("deadline");
@@ -69,7 +71,7 @@ export function notebookFlow(
     if (destination.status !== "ok") return fail(destination.status);
     const home = page.url();
     if (notebookLocation(home).kind !== "home") return fail(targetFailure(home));
-    const { ui, wait, expires } = budget();
+    const { run, ui, wait, expires } = budget(createTimeoutMs);
     const awaitingNotebook = (href: string) => href === home || href === `${NOTEBOOK_HOME}notebook/creating`;
     let clicked = false;
     let target: ReturnType<typeof notebookTarget> | undefined;
@@ -104,20 +106,42 @@ export function notebookFlow(
         href = page.url();
       }
       const location = notebookLocation(href);
-      if (location.kind !== "notebook" || location.id === created?.id ||
+      if (location.kind !== "notebook" || seenCreateIds.has(location.id) ||
           click.knownIds.includes(location.id)) return fail(targetFailure(href));
       target = notebookTarget(location.href);
       if (!target.matches(page.url())) return fail(targetFailure(page.url()));
-      // New notebook creation is expected to open the source chooser. A URL
-      // alone does not confirm creation: it could be a notebook already open.
+      seenCreateIds.add(location.id);
+      const candidate = { href: location.href, id: location.id, pendingTurn: false };
+      const { href: plainHref, alternateHref } = target;
+      let emptySince: number | undefined;
+      // A URL alone does not authorize ask; still require the empty chooser.
       for (;;) {
         const view = await ui(target, "sources");
         const failure = redirected(target, view.href);
         if (failure) return fail(failure);
         if (view.state === "ready" && view.dialogCount === 1 && view.sourceCount === 0 && view.chooser) break;
+        if (!notebook && view.state === "ready" && view.href === plainHref && page.url() === plainHref &&
+            view.dialogCount === 0 && view.sourceCount === 0) {
+          const now = Date.now();
+          emptySince ??= now;
+          if (now - emptySince >= chooserWaitMs && now < expires) {
+            // Keep the ID for partial results, but don't grant ask access yet.
+            notebook = candidate;
+            let failed = false;
+            try {
+              await run(() => page.goto(alternateHref, { waitUntil: "domcontentloaded", timeout: expires - now }));
+            } catch {
+              failed = true;
+            }
+            if (!target.matches(page.url())) return fail("untrusted_target");
+            if (failed) return fail("timeout");
+          }
+        } else {
+          emptySince = undefined;
+        }
         await wait();
       }
-      notebook = created = { href: location.href, id: location.id, pendingTurn: false };
+      notebook = created = candidate;
       if (sourceText === undefined) return { status: "ok", notebookId: notebook.id, source: "not_requested" };
       const paste = await ui(target, "paste");
       const pasteFailure = redirected(target, paste.href);

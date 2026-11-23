@@ -24,6 +24,10 @@ The create and ask tools return JSON as MCP text content. Use the `notebookId` r
 
 A failure before a submit reports `not_attempted`. If a click may have committed without confirmation, the outcome is `unknown`. If creation was confirmed but adding the source failed, the result still includes the notebook ID and the source outcome. A confirmed question with no attributable final answer returns `timeout` with `submission: "confirmed"`; further asks in that notebook return `pending_turn` without submitting. The server never automatically retries a mutation. Inspect any partial or uncertain result before requesting a new create.
 
+If a newly created notebook stays on its plain URL for five seconds with no sources or dialogs, the server opens that notebook's exact `?addSource=true` URL once. It still requires the empty source chooser before allowing questions in the notebook. If the chooser never appears after that navigation, create can return `timeout` with the notebook ID and `source: "not_attempted"`.
+
+Create has a 90-second workflow deadline after opening the dashboard. Set the MCP client's tool-call timeout above that deadline plus browser startup and dashboard navigation (each can take up to 15 seconds); 150 seconds is a practical starting point. Ask retains its 45-second workflow deadline.
+
 ## Dedicated browser setup
 
 Set both variables in the stdio subprocess environment:
