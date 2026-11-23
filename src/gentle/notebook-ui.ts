@@ -17,7 +17,7 @@ export async function notebookUi({ href, alternateHref, addSourceSuffix, operati
   href: string; alternateHref?: string; addSourceSuffix: string; operation: Operation; text?: string; expires: number;
 }) {
   const result = (state: "ready" | "missing" | "unavailable" | "redirect" | "expired", attempted = false) => ({
-    state, attempted, href: location.href, sourceCount: 0, dialogCount: 0, chooser: false,
+    state, attempted, href: location.href, sourceCount: 0, sourceReady: false, dialogCount: 0, chooser: false,
     prior: [] as Element[], priorTexts: [] as string[], knownIds: [] as string[],
   });
   const atTarget = () => location.href === href || location.href === alternateHref;
@@ -57,10 +57,16 @@ export async function notebookUi({ href, alternateHref, addSourceSuffix, operati
   const dialogs = query(document, '[role="dialog"]');
   const dialog = one(dialogs);
   const sources = query(document, ".single-source-container");
-  if (operation === "sources") return {
-    ...result("ready"), sourceCount: sources.length, dialogCount: dialogs.length,
-    chooser: !!dialog && !!named(dialog, copied),
-  };
+  if (operation === "sources") {
+    // Insert starts with zero sources, so the only row must be the new one.
+    const row = one(sources);
+    const checkbox = row && one([...row.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')]);
+    return {
+      ...result("ready"), sourceCount: sources.length, dialogCount: dialogs.length,
+      sourceReady: !!row && !row.matches(".shimmer") && !!checkbox && (checkbox as HTMLInputElement).checked,
+      chooser: !!dialog && !!named(dialog, copied),
+    };
+  }
   if (operation === "dismiss" && dialogs.length === 0) return result("ready");
 
   let button: HTMLButtonElement | undefined;
@@ -178,11 +184,25 @@ export function inspectTurn(state: Awaited<ReturnType<typeof notebookUi>>, { hre
   });
   const texts = [...response.querySelectorAll<HTMLElement>(".message-text-content")].filter(visible);
   if (texts.length !== 1) return result(true);
-  const text = texts[0].innerText.trim();
-  if (!text || normalize(text) === normalize(question) || text === "Checking the Details..." ||
-      /^(thinking|generating|loading)\s*(?:\.{3}|…)?$/iu.test(text) ||
-      state.priorTexts.some((prior) => normalize(prior) === normalize(text))) return result(true);
-  if (text === "The system was unable to answer." || /^NotebookLM can[’']t answer this question\.?$/u.test(text)) {
+  const answerText = (node: Node): string => {
+    if (node.nodeType === 3) return node.textContent ?? "";
+    if (node.nodeType !== 1) return "";
+    const el = node as Element;
+    if (el.matches('button, [role="button"], mat-expansion-panel, mat-expansion-panel-header, details, summary, ' +
+        'mat-icon, .material-icons, [class*="material-symbols"], google-symbols, .google-symbols, [aria-hidden="true"], [hidden], [inert]')) return "";
+    const style = getComputedStyle(el);
+    if (style.display === "none" || style.visibility !== "visible") return "";
+    if (el.matches("br")) return " ";
+    const text = [...node.childNodes].map(answerText).join("");
+    return el.matches("p, div, li, blockquote, pre, h1, h2, h3, h4, h5, h6, tr, td, th") ? ` ${text} ` : text;
+  };
+  const raw = normalize(texts[0].innerText);
+  const text = normalize(answerText(texts[0])).replace(/\s+([.,;:!?])/gu, "$1");
+  const incomplete = (value: string) => !value || value === normalize(question) || value === "Checking the Details..." ||
+    /^(thinking|generating|loading)\s*(?:\.{3}|…)?$/iu.test(value) ||
+    state.priorTexts.some((prior) => normalize(prior) === value);
+  if (incomplete(raw) || incomplete(text)) return result(true);
+  if ([raw, text].some((value) => value === "The system was unable to answer." || /^NotebookLM can[’']t answer this question\.?$/u.test(value))) {
     return result(true, "", false, true);
   }
   if (complete.length !== 1) return result(true);

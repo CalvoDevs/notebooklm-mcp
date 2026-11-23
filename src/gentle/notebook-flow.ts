@@ -163,7 +163,8 @@ export function notebookFlow(
         const current = await ui(target, "sources");
         const failure = redirected(target, current.href);
         if (failure) return fail(failure);
-        if (current.state === "ready" && current.dialogCount === 0 && current.sourceCount === insert.sourceCount + 1) {
+        if (current.state === "ready" && current.dialogCount === 0 && current.sourceReady &&
+            current.sourceCount === insert.sourceCount + 1) {
           return { status: "ok", notebookId: notebook.id, source: "confirmed" };
         }
         await wait();

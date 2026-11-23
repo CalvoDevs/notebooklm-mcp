@@ -30,6 +30,8 @@ function fakePage(home, url, question, language = "en") {
   let createPolls = 0;
   let createControls;
   let sourceMode = "confirm";
+  let sourcePolls = 0;
+  let sourceState = () => [false, [true]];
   let createTarget = url;
   let postClickLocations = [];
   let remainingLocations = [];
@@ -93,14 +95,14 @@ function fakePage(home, url, question, language = "en") {
   const discoveryForm = node({ querySelectorAll: (s) => s === "button" ? [otherSend] : [] });
   discovery.closest = (s) => s === "form" ? discoveryForm : null;
   discovery.form = otherSend.form = discoveryForm;
-  function reply(text, { user = question, complete = true, noteAria = true, duplicate = false } = {}) {
+  function reply(text, { user = question, complete = true, noteAria = true, duplicate = false, content } = {}) {
     const markers = complete ? [button(labels.note, () => events.push("save-note"), {
       icon: "keep_pin", aria: noteAria ? labels.noteAria : undefined,
     })] : [];
     if (duplicate) markers.push(button(labels.note, () => events.push("save-duplicate"), { icon: "keep_pin" }));
     turns.push(node({ className: "from-user-container", innerText: user }), node({
       className: "to-user-container", querySelectorAll: (selector) => ({
-        ".message-text-content": [node({ innerText: text })],
+        ".message-text-content": [node({ innerText: text, childNodes: content ?? [textNode(text)] })],
         "button": markers,
       }[selector] ?? []),
     }));
@@ -119,7 +121,11 @@ function fakePage(home, url, question, language = "en") {
     const insert = button(labels.insert, () => {
       events.push("insert");
       if (sourceMode === "confirm") {
-        sources.push(node());
+        sources.push(node({
+          matches: (selector) => selector === ".shimmer" && sourceState(sourcePolls)[0],
+          querySelectorAll: (selector) => selector === 'input[type="checkbox"]'
+            ? sourceState(sourcePolls)[1].map((checked) => node({ checked })) : [],
+        }));
         world['[role="dialog"]'] = [];
       }
     });
@@ -149,6 +155,7 @@ function fakePage(home, url, question, language = "en") {
       if (createControls) world.button = Array.from({ length: createControls(createPolls) }, () => button(labels.create, create));
     }
     if (arg?.operation === "insert") insertPolls++;
+    if (arg?.operation === "sources" && sources.length) sourcePolls++;
     if (arg?.operation === "sources" && chooserPolls && --chooserPolls === 0) chooser();
     const keys = ["location", "document", "HTMLTextAreaElement", "getComputedStyle"];
     const saved = keys.map((key) => Object.getOwnPropertyDescriptor(globalThis, key));
@@ -199,6 +206,8 @@ function fakePage(home, url, question, language = "en") {
     setHomeRedirect: (target) => { homeRedirect = target; },
     setTarget: (target) => { createTarget = target; }, setPostClickLocations: (urls) => { postClickLocations = urls; },
     setSourceMode: (mode) => { sourceMode = mode; },
+    setSourceState: (fn) => { sourceState = fn; }, sourcePolls: () => sourcePolls,
+    answerPart: (selector, ...children) => node({ matches: (selectors) => selectors.split(", ").includes(selector), childNodes: children.map((child) => typeof child === "string" ? textNode(child) : child) }),
     setLocation: (target) => { location = target; }, setListed: (links) => { listed = links; },
     delayChooser: (polls) => { chooserPolls = polls; },
     setChooserNavigation: (options) => { chooserPolls = Infinity; chooserOnNavigation = options; },
@@ -341,9 +350,15 @@ test("create plus pasted text and ask share one new notebook; output is bounded"
 test("Spanish create and pasted source use exact labels; ask returns only the completed answer text", async (t) => {
   const f = await fixture(t, "es");
   const source = "El color de prueba es el azul.";
-  const answer = "El color de prueba es el azul 1 .";
+  const answer = "El color de prueba es el azul.";
   assert.deepEqual(await f.browser.createNotebook(source), { status: "ok", notebookId: id, source: "confirmed" });
-  f.setSend(() => f.reply(answer));
+  const part = f.answerPart;
+  f.setSend(() => f.reply("Thoughts expand_more El color de prueba es el azul 1 . keep_pin Guardar en las notas", {
+    content: [part("mat-expansion-panel", part("mat-expansion-panel-header", "Thoughts", part("mat-icon", "expand_more")), "Thinking trace"),
+      part("p", "El color de prueba es el ", part("strong", "azul"), " ", part("button", "1"), " ."),
+      part("google-symbols", "keep_pin"), part('[class*="material-symbols"]', "expand_more"),
+      part('[aria-hidden="true"]', "extra"), part("button", "Guardar en las notas")],
+  }));
   assert.deepEqual(await f.browser.askNotebook(id, question), { status: "ok", notebookId: id, submission: "confirmed", answer, truncated: false });
   assert.deepEqual(f.events, [home, "create", "paste", ["fill", source], "insert", ["fill", question], "send"]);
 });
@@ -673,6 +688,23 @@ test("a late field, value, or target change prevents the click even if the butto
       assert.deepEqual(f.events, [home, "create", "paste", ["fill", "Fixture"]]);
     }
   }
+});
+
+test("create waits for a non-shimmering source with exactly one checked checkbox", async (t) => {
+  const f = await fixture(t, "es", chooserTiming);
+  f.setSourceState((poll) => [[true, []], [true, [true]], [false, []], [false, [false]],
+    [false, [true, true]], [false, [true]]][Math.min(poll - 1, 5)]);
+  assert.deepEqual(await f.browser.createNotebook("Fixture"), { status: "ok", notebookId: id, source: "confirmed" });
+  assert.equal(f.sourcePolls(), 6);
+  assert.deepEqual(f.events, [home, "create", "paste", ["fill", "Fixture"], "insert"]);
+});
+
+test("a row still shimmering at the deadline leaves the source unknown", async (t) => {
+  const f = await fixture(t);
+  f.setSourceState(() => [true, []]);
+  assert.deepEqual(await f.browser.createNotebook("Fixture"), { status: "timeout", notebookId: id, source: "unknown" });
+  assert.ok(f.sourcePolls() > 1);
+  assert.deepEqual(f.events, [home, "create", "paste", ["fill", "Fixture"], "insert"]);
 });
 
 test("an unconfirmed insert preserves the created ID without retrying", async (t) => {
