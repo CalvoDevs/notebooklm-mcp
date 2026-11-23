@@ -57,13 +57,30 @@ export function notebookFlow(
     if (destination.status !== "ok") return fail(destination.status);
     const home = page.url();
     if (notebookLocation(home).kind !== "home") return fail(targetFailure(home));
-    const { ui, wait } = budget();
+    const { ui, wait, expires } = budget();
     try {
-      creation = "unknown";
-      const click = await ui(home, "create");
-      if (!click.attempted) {
+      let click;
+      let waitingForControl = false;
+      for (;;) {
+        creation = "unknown";
+        click = await ui(home, "create");
+        if (click.attempted) break;
         creation = "not_attempted";
-        return fail(click.state === "missing" ? "ui_unavailable" : click.state === "expired" ? "timeout" : targetFailure(click.href));
+        const current = page.url();
+        if (current !== home || click.href !== home) return fail(targetFailure(current !== home ? current : click.href));
+        if (click.state !== "missing") return fail(click.state === "expired" && !waitingForControl ? "timeout" : "ui_unavailable");
+        waitingForControl = true;
+        // Only an empty, unchanged dashboard may still be loading. A click
+        // or a blocked/ambiguous control ends polling immediately.
+        try {
+          await wait();
+        } catch {
+          const current = page.url();
+          return fail(current === home ? "ui_unavailable" : targetFailure(current));
+        }
+        const afterWait = page.url();
+        if (afterWait !== home) return fail(targetFailure(afterWait));
+        if (Date.now() >= expires) return fail("ui_unavailable");
       }
       let href = click.href;
       while (href === home) {

@@ -25,6 +25,8 @@ function fakePage(home, url, question, language = "en") {
   let location = "about:blank";
   let world = {};
   let createCount = 1;
+  let createPolls = 0;
+  let createControls;
   let sourceMode = "confirm";
   let createTarget = url;
   let homeRedirect;
@@ -117,6 +119,10 @@ function fakePage(home, url, question, language = "en") {
   }
   const locationObject = { get href() { return location; } };
   function evaluate(fn, arg) {
+    if (arg?.operation === "create") {
+      createPolls++;
+      if (createControls) world.button = Array.from({ length: createControls(createPolls) }, () => button(labels.create, create));
+    }
     const keys = ["location", "document", "HTMLTextAreaElement", "getComputedStyle"];
     const saved = keys.map((key) => Object.getOwnPropertyDescriptor(globalThis, key));
     const values = [locationObject, { querySelectorAll: (selector) => world[selector] ?? [] }, Textarea, () => ({ visibility: "visible" })];
@@ -150,6 +156,8 @@ function fakePage(home, url, question, language = "en") {
   return {
     page, events, turns, reply, setSend: (fn) => { send = fn; },
     setCreateCount: (count) => { createCount = count; },
+    setCreateControls: (controls) => { createControls = controls; },
+    createPolls: () => createPolls,
     setHomeRedirect: (target) => { homeRedirect = target; },
     setTarget: (target) => { createTarget = target; }, setSourceMode: (mode) => { sourceMode = mode; },
     setLocation: (target) => { location = target; }, setListed: (links) => { listed = links; },
@@ -158,12 +166,14 @@ function fakePage(home, url, question, language = "en") {
   };
 }
 
+const flowTiming = { timeoutMs: 40, intervalMs: 1 };
+
 async function fixture(t, language) {
   const root = await mkdtemp(join(tmpdir(), "gentle-flow-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const fake = fakePage(home, url, question, language);
   const browser = await launchGentleBrowser({ profileRoot: join(root, "profile"), executablePath: join(root, "fake") },
-    async () => ({ pages: () => [fake.page], async close() {} }), { timeoutMs: 40, intervalMs: 1 });
+    async () => ({ pages: () => [fake.page], async close() {} }), flowTiming);
   t.after(() => browser.close());
   return { ...fake, browser };
 }
@@ -299,6 +309,42 @@ test("Spanish ask closes the chooser and accepts the text-only completion marker
   f.setSend(() => f.reply(answer, { noteAria: false }));
   assert.deepEqual(await f.browser.askNotebook(id, question), { status: "ok", notebookId: id, submission: "confirmed", answer, truncated: false });
   assert.deepEqual(f.events, [home, "create", "close-dialog", ["fill", question], "send"]);
+});
+
+test("create waits for a dashboard control that appears after two empty polls, then clicks once", async (t) => {
+  const f = await fixture(t, "es");
+  f.setCreateControls((poll) => poll < 3 ? 0 : 1);
+  assert.deepEqual(await f.browser.createNotebook(), { status: "ok", notebookId: id, source: "not_requested" });
+  assert.equal(f.createPolls(), 3);
+  assert.deepEqual(f.events, [home, "create"]);
+});
+
+test("a missing dashboard control exhausts the budget without clicking", async (t) => {
+  const f = await fixture(t);
+  f.setCreateControls(() => 0);
+  const start = Date.now();
+  assert.deepEqual(await f.browser.createNotebook(), { status: "ui_unavailable", creation: "not_attempted" });
+  assert.ok(Date.now() - start >= flowTiming.timeoutMs);
+  assert.ok(f.createPolls() > 1);
+  assert.deepEqual(f.events, [home]);
+});
+
+test("create stops at the first ambiguous dashboard poll, even if the next would be unique", async (t) => {
+  const f = await fixture(t);
+  f.setCreateControls((poll) => poll === 1 ? 0 : poll === 2 ? 2 : 1);
+  assert.deepEqual(await f.browser.createNotebook(), { status: "ui_unavailable", creation: "not_attempted" });
+  assert.equal(f.createPolls(), 2);
+  assert.deepEqual(f.events, [home]);
+});
+
+test("create stops when the dashboard redirects during an empty poll", async (t) => {
+  for (const [url, status] of [[`${home}trynow`, "user_action_required"], ["https://example.invalid/", "untrusted_target"]]) {
+    const f = await fixture(t);
+    f.setCreateControls(() => { f.setLocation(url); return 0; });
+    assert.deepEqual(await f.browser.createNotebook(), { status, creation: "not_attempted" });
+    assert.equal(f.createPolls(), 1);
+    assert.deepEqual(f.events, [home]);
+  }
 });
 
 test("missing or ambiguous create controls never click; outside targets never receive input", async (t) => {

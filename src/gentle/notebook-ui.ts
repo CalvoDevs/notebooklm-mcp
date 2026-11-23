@@ -16,7 +16,7 @@ type Operation = "create" | "paste" | "insert" | "dismiss" | "send" | "sources";
 export function notebookUi({ href, operation, text, expires }: {
   href: string; operation: Operation; text?: string; expires: number;
 }) {
-  const result = (state: "ready" | "missing" | "redirect" | "expired", attempted = false) => ({
+  const result = (state: "ready" | "missing" | "unavailable" | "redirect" | "expired", attempted = false) => ({
     state, attempted, href: location.href, sourceCount: 0, dialogCount: 0, chooser: false,
     prior: [] as Element[], priorTexts: [] as string[], knownIds: [] as string[],
   });
@@ -37,8 +37,9 @@ export function notebookUi({ href, operation, text, expires }: {
     if (style.display === "none" || style.visibility !== "visible") return "";
     return [...node.childNodes].map(labelText).join("");
   };
-  const named = (root: Document | Element, names: string[]) => one(query(root, "button")
-    .filter((button) => names.includes((button.getAttribute("aria-label") ?? labelText(button)).trim().replace(/\s+/gu, " ")))) as HTMLButtonElement | undefined;
+  const matchingButtons = (root: Document | Element, names: string[]) => query(root, "button")
+    .filter((button) => names.includes((button.getAttribute("aria-label") ?? labelText(button)).trim().replace(/\s+/gu, " "))) as HTMLButtonElement[];
+  const named = (root: Document | Element, names: string[]) => one(matchingButtons(root, names)) as HTMLButtonElement | undefined;
   const copied = ["Copied text", "Texto copiado"];
   const insert = ["Insert", "Insertar"];
   const chatInput = () => one(query(document, "textarea.query-box-input"));
@@ -69,7 +70,13 @@ export function notebookUi({ href, operation, text, expires }: {
   const knownIds = operation === "create" ? [...document.querySelectorAll<HTMLAnchorElement>("a[href]")]
     .map((link) => /^https:\/\/notebook(?:lm)?\.google\.com\/notebook\/([0-9a-f-]{36})$/u.exec(link.href)?.[1])
     .filter((id): id is string => id !== undefined) : [];
-  if (operation === "create" && dialogs.length === 0) button = named(document, ["New notebook", "Nuevo cuaderno"]);
+  if (operation === "create") {
+    if (dialogs.length !== 0) return result("unavailable");
+    const matches = matchingButtons(document, ["New notebook", "Nuevo cuaderno"]);
+    if (matches.length === 0) return result("missing");
+    if (matches.length !== 1 || !enabled(matches[0])) return result("unavailable");
+    button = matches[0];
+  }
   if (operation === "paste" && dialog && sources.length === 0) button = named(dialog, copied);
   if (operation === "insert" && dialog && sources.length === 0) {
     button = named(dialog, insert);
