@@ -15,7 +15,7 @@ function expectJson(actual, expected, label) {
   assert.ok(isDeepStrictEqual(actual, expected), label);
 }
 
-test("Gentle stdio advertises only readiness and does not start a browser", async () => {
+test("Gentle stdio advertises the narrow tools and does not start an unconfigured browser", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "gentle-notebooklm-"));
   try {
     const guard = join(scratch, "no-browser.cjs");
@@ -66,6 +66,19 @@ test("Gentle stdio advertises only readiness and does not start a browser", asyn
         name: "notebooklm_readiness",
         description: "Report stdio readiness without starting a browser or checking a NotebookLM account.",
         inputSchema: { type: "object", properties: {}, additionalProperties: false },
+      }, {
+        name: "notebooklm_create",
+        description: "Create a new NotebookLM notebook. Only provide sourceText if the user authorized sending it to Google NotebookLM.",
+        inputSchema: { type: "object", properties: { sourceText: { type: "string", minLength: 1, maxLength: 20000 } }, additionalProperties: false },
+      }, {
+        name: "notebooklm_ask",
+        description: "Ask a question in the most recent notebook created by this server. Uses the notebookId returned by notebooklm_create.",
+        inputSchema: {
+          type: "object", properties: {
+            notebookId: { type: "string", format: "uuid", pattern: "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$", minLength: 36, maxLength: 36 },
+            question: { type: "string", minLength: 1, maxLength: 4000 },
+          }, required: ["notebookId", "question"], additionalProperties: false,
+        },
       }] }, "unexpected tool list or input schema");
 
       let id = 3;
@@ -75,6 +88,34 @@ test("Gentle stdio advertises only readiness and does not start a browser", asyn
           code: -32602,
           message: "MCP error -32602: notebooklm_readiness takes no arguments",
         }, "unexpected error for readiness arguments");
+      }
+
+      const notebookId = "11111111-2222-4333-8444-555555555555";
+      const question = "What color is the fixture?";
+      for (const args of [null, [], "bad", { url: "https://example.invalid" }, { file: "/synthetic/file" },
+        { ["__proto__"]: true }, { sourceText: " " }, { sourceText: "a".repeat(20001) }]) {
+        send("tools/call", { name: "notebooklm_create", arguments: args }, id);
+        expectJson((await response(id++)).error, {
+          code: -32602,
+          message: "MCP error -32602: notebooklm_create accepts only optional nonblank sourceText up to 20000 characters",
+        }, "unexpected error for create arguments");
+      }
+      for (const args of [undefined, null, [], { notebookId }, { notebookId: `https://example.invalid/notebook/${notebookId}`, question },
+        { notebookId: `${notebookId}\n`, question }, { notebookId, question, ["__proto__"]: true },
+        { notebookId, question: " " }, { notebookId, question: "a".repeat(4001) }]) {
+        send("tools/call", { name: "notebooklm_ask", arguments: args }, id);
+        expectJson((await response(id++)).error, {
+          code: -32602,
+          message: "MCP error -32602: notebooklm_ask requires a notebookId and nonblank question up to 4000 characters",
+        }, "unexpected error for ask arguments");
+      }
+      for (const [name, args, text] of [
+        ["notebooklm_create", {}, '{"status":"browser_not_configured","creation":"not_attempted"}'],
+        ["notebooklm_create", { sourceText: "a".repeat(20000) }, '{"status":"browser_not_configured","creation":"not_attempted"}'],
+        ["notebooklm_ask", { notebookId, question: "a".repeat(4000) }, '{"status":"browser_not_configured","submission":"not_attempted"}'],
+      ]) {
+        send("tools/call", { name, arguments: args }, id);
+        expectJson((await response(id++)).result, { content: [{ type: "text", text }] }, "unexpected unconfigured result");
       }
 
       send("tools/call", { name: "setup_auth" }, id);

@@ -1,7 +1,9 @@
 import { isAbsolute } from "node:path";
 import { chromium, type BrowserContext, type LaunchOptions, type Page } from "playwright-core";
 import { prepareBrowserProfile } from "./browser-profile.js";
+import { notebookFlow, type AskResult, type CreateResult, type FlowTiming } from "./notebook-flow.js";
 import { isNotebookId, NOTEBOOK_HOME, notebookLocation } from "./notebook-target.js";
+import type { NotebookPage } from "./notebook-ui.js";
 
 const timeout = 15_000;
 
@@ -18,10 +20,12 @@ export type NavigationResult = {
 export interface GentleBrowser {
   openHome(): Promise<NavigationResult>;
   openNotebook(id: string): Promise<NavigationResult>;
+  createNotebook(sourceText?: string): Promise<CreateResult>;
+  askNotebook(id: string, question: string): Promise<AskResult>;
   close(): Promise<void>;
 }
 
-type NavigationPage = Pick<Page, "url" | "goto">;
+type NavigationPage = Pick<Page, "url" | "goto"> & NotebookPage;
 type NavigationContext = Pick<BrowserContext, "close"> & {
   pages(): NavigationPage[];
   newPage(): Promise<NavigationPage>;
@@ -32,10 +36,11 @@ function browserError(code: string, message: string): Error {
   return Object.assign(new Error(message), { code });
 }
 
-/** Explicit opt-in. This entry point is not called by startup or stdio. */
+/** Explicit opt-in; startup and readiness never call this function. */
 export async function launchGentleBrowser(
   config: GentleBrowserConfig,
   launch: Launch = (profile, options) => chromium.launchPersistentContext(profile, options),
+  timing: FlowTiming = { timeoutMs: 45_000, intervalMs: 250 },
 ): Promise<GentleBrowser> {
   if (!isAbsolute(config.executablePath)) {
     throw browserError("launch_failed", "Set an absolute path to a sandbox-capable Chromium executable.");
@@ -66,41 +71,50 @@ export async function launchGentleBrowser(
   }
 
   const activeContext = context;
-  let navigating = false;
+  let busy = false;
   let closing: Promise<void> | undefined;
 
+  async function exclusive<T>(failure: (status: "navigation_failed" | "busy") => T, action: () => Promise<T>): Promise<T> {
+    if (closing) return failure("navigation_failed");
+    if (busy) return failure("busy");
+    busy = true;
+    try {
+      return await action();
+    } finally {
+      busy = false;
+    }
+  }
+
   async function navigate(id?: string): Promise<NavigationResult> {
-    if (closing) return { status: "navigation_failed" };
-    if (navigating) return { status: "busy" };
     const before = notebookLocation(page.url());
     if (before.kind === "sign_in") return { status: "user_action_required" };
     if (before.kind === "untrusted") return { status: "untrusted_target" };
 
-    navigating = true;
+    let failed = false;
     try {
-      let failed = false;
-      try {
-        const url = id === undefined ? NOTEBOOK_HOME : `${NOTEBOOK_HOME}notebook/${id}`;
-        await page.goto(url, { waitUntil: "domcontentloaded", timeout });
-      } catch {
-        failed = true;
-      }
-      const after = notebookLocation(page.url());
-      if (after.kind === "sign_in") return { status: "user_action_required" };
-      if (after.kind === "untrusted" || (after.kind === "notebook" && after.id !== id)) {
-        return { status: "untrusted_target" };
-      }
-      if (failed || closing) return { status: "navigation_failed" };
-      const atDestination = id === undefined ? after.kind === "home" : after.kind === "notebook";
-      return { status: atDestination ? "ok" : "untrusted_target" };
-    } finally {
-      navigating = false;
+      const url = id === undefined ? NOTEBOOK_HOME : `${NOTEBOOK_HOME}notebook/${id}`;
+      await page.goto(url, { waitUntil: "domcontentloaded", timeout });
+    } catch {
+      failed = true;
     }
+    const after = notebookLocation(page.url());
+    if (after.kind === "sign_in") return { status: "user_action_required" };
+    if (after.kind === "untrusted" || (after.kind === "notebook" && after.id !== id)) {
+      return { status: "untrusted_target" };
+    }
+    if (failed || closing) return { status: "navigation_failed" };
+    const atDestination = id === undefined ? after.kind === "home" : after.kind === "notebook";
+    return { status: atDestination ? "ok" : "untrusted_target" };
   }
 
+  const flow = notebookFlow(page, () => navigate(), timing);
+  const navFailure = (status: "navigation_failed" | "busy"): NavigationResult => ({ status });
   return {
-    openHome: () => navigate(),
-    openNotebook: (id) => isNotebookId(id) ? navigate(id) : Promise.resolve({ status: "untrusted_target" }),
+    openHome: () => exclusive(navFailure, () => navigate()),
+    openNotebook: (id) => isNotebookId(id)
+      ? exclusive(navFailure, () => navigate(id)) : Promise.resolve({ status: "untrusted_target" }),
+    createNotebook: (sourceText) => exclusive<CreateResult>((status) => ({ status, creation: "not_attempted" }), () => flow.create(sourceText)),
+    askNotebook: (id, question) => exclusive<AskResult>((status) => ({ status, submission: "not_attempted" }), () => flow.ask(id, question)),
     close: () => closing ??= activeContext.close().catch(() => {
       throw browserError("close_failed", "Could not close the dedicated browser.");
     }),

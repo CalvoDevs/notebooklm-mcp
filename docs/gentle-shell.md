@@ -12,18 +12,37 @@ npm run build
 node dist/gentle/index.js
 ```
 
-Run the last command as an MCP stdio client subprocess. If the client runs from another directory, pass the absolute path to `dist/gentle/index.js` as the `node` argument. Nothing registers this server with Gentle Shell automatically. The package's `notebooklm-mcp` executable still points to the archived entry; do not use it for this setup.
+Run the last command as an MCP stdio client subprocess. If the client runs from another directory, use the absolute path to `dist/gentle/index.js`. Nothing registers this server automatically. The package's `notebooklm-mcp` executable still points to the archived entry; do not use it for this setup.
 
-The only tool is `notebooklm_readiness`. Call it with `{}` or omit arguments; it rejects any other input. Success confirms the stdio tool responds. It does not confirm that NotebookLM is reachable or that an account is signed in. This entry opens no browser or listening socket, uses no profile, and cannot create notebooks or ask questions.
+| Tool | Arguments | Result |
+| --- | --- | --- |
+| `notebooklm_readiness` | `{}` or omitted | Confirms stdio readiness. It never starts a browser, prepares a profile, or checks a Google account. |
+| `notebooklm_create` | `{}` or `{"sourceText":"…"}` | Creates a notebook. Pass nonblank pasted text (at most 20,000 UTF-16 code units) only if the user has authorized sending it to Google NotebookLM. |
+| `notebooklm_ask` | `{"notebookId":"…","question":"…"}` | Asks in the most recent notebook created by this server, while the browser remains on that notebook. The question must be nonblank and at most 4,000 UTF-16 code units. |
 
-After building, run `node --test test/gentle-stdio.test.mjs` to check discovery, calls, and shutdown in an isolated subprocess. This test does not use a real NotebookLM account.
+The create and ask tools return JSON as MCP text content. Use the `notebookId` returned by create; an ID from a previous process or from the NotebookLM home page is not accepted. The server accepts no URL, file path, or browser options from tool callers. It does not click citations. An answer contains plain text (at most 12,000 UTF-16 code units) and a `truncated` flag. A refusal returns `refused` instead of answer text.
 
-## Dedicated browser foundation (not wired to stdio)
+A failure before a submit reports `not_attempted`. If a click may have committed without confirmation, the outcome is `unknown`. If creation was confirmed but adding the source failed, the result still includes the notebook ID and the source outcome. A confirmed question with no attributable final answer returns `timeout` with `submission: "confirmed"`; further asks in that notebook return `pending_turn` without submitting. The server never automatically retries a mutation. Inspect any partial or uncertain result before requesting a new create.
 
-The adapter uses `playwright-core` 1.65.1 (Node 20 or newer; offline tests use Node 24). It never downloads a browser or starts one on import. A runtime caller must explicitly call `launchGentleBrowser` with operator configuration: an absolute path to a trusted Chromium executable that can run visibly with its sandbox enabled, and an absolute path for a new profile directory under an existing, trusted parent without symlinks. Profile ownership and permissions require a POSIX host. Flatpak Chrome has not been verified with this launcher. Do not use a wrapper that adds flags or selects a different profile. If Chromium cannot start with the sandbox, the adapter reports a launch error and does not retry without it.
+## Dedicated browser setup
 
-The adapter provisions a private directory and reopens only a directory provisioned for this integration. Reserve it for this browser and run only one instance against it at a time. Never reuse or copy an everyday profile. Sign in yourself in the visible browser. The adapter does not enter credentials or read, export, or import browser session data.
+Set both variables in the stdio subprocess environment:
 
-`openHome()` and `openNotebook(id)` use fixed HTTPS destinations and check the page URL before and after navigating. The alternate `notebooklm.google.com` origin is accepted only with the expected home or notebook path; a notebook redirect must retain the exact ID. A Google sign-in redirect returns `user_action_required` without interacting with that page. Navigation success verifies the URL, not account access or UI readiness. Call `close()` when the browser is no longer needed. Run `npm run build` and `node --test test/gentle-browser.test.mjs` to exercise this boundary with a fake browser; no browser executable or Google traffic is involved.
+- `GENTLE_NOTEBOOKLM_CHROMIUM`: absolute path to a trusted Chromium executable. Do not use a wrapper that adds flags or selects another profile.
+- `GENTLE_NOTEBOOKLM_PROFILE`: absolute path to a new profile root under an existing trusted parent without symlinks. The server provisions a private directory and will only reopen a directory it provisioned. Profile ownership checks require a POSIX host.
 
-The integration cannot create notebooks or submit questions yet. Before wiring those operations to stdio, verify the live UI selectors and check the expected notebook before and after each UI action. If a timeout occurs after a create or submit may have taken effect, return the known partial result or report the outcome as unknown; do not retry it. An ask must wait for a new assistant turn in that notebook and return bounded plain text. Live acceptance requires creating a new notebook and asking a question in that same notebook after manual sign-in.
+The first valid create request with both settings starts the visible browser. It uses `playwright-core` 1.65.1 (Node 20 or newer) and requires the Chromium sandbox. It does not download Chromium or retry without the sandbox. Flatpak Chrome has not been verified. Keep the profile separate from everyday browsing and run only one instance against it.
+
+If Google requires sign-in, the request returns `user_action_required` without clicking on the sign-in page. Sign in yourself in the visible dedicated browser and return to NotebookLM home before requesting create again. There is no MCP credential tool. The server does not enter credentials or read, export, or import browser session data. If a pending mutation was reported as `unknown`, inspect its outcome before doing anything else.
+
+## Offline checks and live acceptance
+
+```sh
+npm run build
+node --test test/gentle-notebooklm-flow.test.mjs
+node --test test/gentle-browser.test.mjs test/gentle-stdio.test.mjs
+```
+
+These checks use synthetic pages and an isolated stdio subprocess; they do not launch Chromium or contact Google. Live acceptance is pending. Use a new notebook created for that check, not an existing notebook. Confirm that creation opens the source chooser, optional pasted text produces a source row, and asking returns a new answer from the same notebook.
+
+[Create help](https://support.google.com/gemininotebook/answer/16206563), [source help](https://support.google.com/gemininotebook/answer/16215270), and [chat help](https://support.google.com/gemininotebook/answer/16179559) describe the Google workflow. The exact English labels `Create new notebook`, `Copied text`, `Insert`, `Close`, `Send`, and `Save to note` still need live checks, as does the refusal text `The system was unable to answer.` (the adapter also recognizes `NotebookLM can’t answer this question`). Check the dialog's `role="dialog"`, textarea, and source row, and the home links used to exclude already listed notebooks. The historical selectors `textarea.query-box-input`, `button.submit-button`, `.single-source-container`, `.to-user-container` and `.message-text-content` are not current observations. The guessed `.from-user-container` user-turn selector, adjacent turn order, and the enabled `Save to note` completion signal also need verification. A changed layout can leave a click unconfirmed or stop the workflow before a click; the server does not fall back to another selector or label.
