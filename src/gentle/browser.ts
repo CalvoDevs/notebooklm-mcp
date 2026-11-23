@@ -1,0 +1,108 @@
+import { isAbsolute } from "node:path";
+import { chromium, type BrowserContext, type LaunchOptions, type Page } from "playwright-core";
+import { prepareBrowserProfile } from "./browser-profile.js";
+import { isNotebookId, NOTEBOOK_HOME, notebookLocation } from "./notebook-target.js";
+
+const timeout = 15_000;
+
+export interface GentleBrowserConfig {
+  /** Trusted operator configuration only, never a tool argument. */
+  profileRoot: string;
+  executablePath: string;
+}
+
+export type NavigationResult = {
+  status: "ok" | "user_action_required" | "untrusted_target" | "navigation_failed" | "busy";
+};
+
+export interface GentleBrowser {
+  openHome(): Promise<NavigationResult>;
+  openNotebook(id: string): Promise<NavigationResult>;
+  close(): Promise<void>;
+}
+
+type NavigationPage = Pick<Page, "url" | "goto">;
+type NavigationContext = Pick<BrowserContext, "close"> & {
+  pages(): NavigationPage[];
+  newPage(): Promise<NavigationPage>;
+};
+type Launch = (profile: string, options: LaunchOptions) => Promise<NavigationContext>;
+
+function browserError(code: string, message: string): Error {
+  return Object.assign(new Error(message), { code });
+}
+
+/** Explicit opt-in. This entry point is not called by startup or stdio. */
+export async function launchGentleBrowser(
+  config: GentleBrowserConfig,
+  launch: Launch = (profile, options) => chromium.launchPersistentContext(profile, options),
+): Promise<GentleBrowser> {
+  if (!isAbsolute(config.executablePath)) {
+    throw browserError("launch_failed", "Set an absolute path to a sandbox-capable Chromium executable.");
+  }
+
+  let profile: string;
+  try {
+    profile = await prepareBrowserProfile(config.profileRoot);
+  } catch {
+    throw browserError("profile_unavailable", "Use a new or previously provisioned dedicated browser directory.");
+  }
+
+  let context: NavigationContext | undefined;
+  let page: NavigationPage;
+  try {
+    context = await launch(profile, {
+      executablePath: config.executablePath,
+      headless: false,
+      chromiumSandbox: true, // Playwright otherwise adds --no-sandbox.
+      timeout,
+    });
+    const pages = context.pages();
+    if (pages.length > 1) throw new Error("Unexpected pre-existing tabs");
+    page = pages[0] ?? await context.newPage();
+  } catch {
+    await context?.close().catch(() => {});
+    throw browserError("launch_failed", "Could not launch the dedicated sandboxed browser.");
+  }
+
+  const activeContext = context;
+  let navigating = false;
+  let closing: Promise<void> | undefined;
+
+  async function navigate(id?: string): Promise<NavigationResult> {
+    if (closing) return { status: "navigation_failed" };
+    if (navigating) return { status: "busy" };
+    const before = notebookLocation(page.url());
+    if (before.kind === "sign_in") return { status: "user_action_required" };
+    if (before.kind === "untrusted") return { status: "untrusted_target" };
+
+    navigating = true;
+    try {
+      let failed = false;
+      try {
+        const url = id === undefined ? NOTEBOOK_HOME : `${NOTEBOOK_HOME}notebook/${id}`;
+        await page.goto(url, { waitUntil: "domcontentloaded", timeout });
+      } catch {
+        failed = true;
+      }
+      const after = notebookLocation(page.url());
+      if (after.kind === "sign_in") return { status: "user_action_required" };
+      if (after.kind === "untrusted" || (after.kind === "notebook" && after.id !== id)) {
+        return { status: "untrusted_target" };
+      }
+      if (failed || closing) return { status: "navigation_failed" };
+      const atDestination = id === undefined ? after.kind === "home" : after.kind === "notebook";
+      return { status: atDestination ? "ok" : "untrusted_target" };
+    } finally {
+      navigating = false;
+    }
+  }
+
+  return {
+    openHome: () => navigate(),
+    openNotebook: (id) => isNotebookId(id) ? navigate(id) : Promise.resolve({ status: "untrusted_target" }),
+    close: () => closing ??= activeContext.close().catch(() => {
+      throw browserError("close_failed", "Could not close the dedicated browser.");
+    }),
+  };
+}
