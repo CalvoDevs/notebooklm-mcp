@@ -15,7 +15,12 @@ const url = `${home}notebook/${id}`;
 const question = "What color is the fixture?";
 
 // Runs the actual browser callbacks against synthetic nodes, without Chromium.
-function fakePage(home, url, question) {
+function fakePage(home, url, question, language = "en") {
+  const labels = language === "es"
+    ? { create: "Nuevo cuaderno", paste: "Texto copiado", close: "Cerrar", insert: "Insertar", send: "Enviar",
+        note: "Guardar en las notas", noteAria: "Guardar el mensaje en una nota", upload: "Subir archivos" }
+    : { create: "New notebook", paste: "Copied text", close: "Close", insert: "Insert", send: "Send",
+        note: "Save to note", noteAria: "Save message to a note", upload: "Upload files" };
   const events = [];
   let location = "about:blank";
   let world = {};
@@ -31,10 +36,17 @@ function fakePage(home, url, question) {
     setNotebook();
   };
   const node = (attrs = {}) => Object.assign({
-    innerText: "", getClientRects: () => [{}], matches(selector) { return selector === `.${this.className}`; },
+    innerText: "", childNodes: [], nodeType: 1, getClientRects: () => [{}],
+    matches(selector) { return selector === `.${this.className}`; },
     closest: () => null, querySelectorAll: () => [], getAttribute: () => null,
   }, attrs);
-  const button = (name, click) => node({ innerText: name, click });
+  const textNode = (text) => ({ nodeType: 3, textContent: text });
+  const button = (name, click, { icon, aria } = {}) => node({
+    innerText: icon ? `${icon} ${name}` : name, click,
+    childNodes: icon ? [node({ matches: (selector) => selector.includes("mat-icon"), childNodes: [textNode(icon)] }),
+      node({ childNodes: [textNode(name)] })] : [textNode(name)],
+    getAttribute: (attr) => attr === "aria-label" ? aria ?? null : null,
+  });
   class Textarea {
     get value() { return this.text ?? ""; }
     set value(text) { this.text = text; }
@@ -42,46 +54,66 @@ function fakePage(home, url, question) {
   }
   const field = () => Object.assign(new Textarea(), node());
   const prompt = field();
+  const discovery = field();
   const pasted = field();
+  if (language === "es") pasted.getAttribute = (attr) => ({ "aria-label": "Texto pegado", placeholder: "Pega texto aquí" }[attr] ?? null);
   const turns = [];
   const sources = [];
   let send = () => reply("The fixture is blue.");
-  function reply(text, { user = question, complete = true } = {}) {
+  const submit = button("", () => { events.push("send"); send(); }, { aria: labels.send });
+  submit.matches = (selector) => selector.includes(":disabled") && !prompt.value;
+  const chatButtons = [submit];
+  const chatForm = node({ querySelectorAll: (s) => s === "button" ? chatButtons : [] });
+  prompt.closest = (s) => s === "form" ? chatForm : null;
+  prompt.form = submit.form = chatForm;
+  const otherSend = button("", () => events.push("discovery-send"), { aria: labels.send });
+  const discoveryForm = node({ querySelectorAll: (s) => s === "button" ? [otherSend] : [] });
+  discovery.closest = (s) => s === "form" ? discoveryForm : null;
+  discovery.form = otherSend.form = discoveryForm;
+  function reply(text, { user = question, complete = true, noteAria = true, duplicate = false } = {}) {
+    const markers = complete ? [button(labels.note, () => events.push("save-note"), {
+      icon: "keep_pin", aria: noteAria ? labels.noteAria : undefined,
+    })] : [];
+    if (duplicate) markers.push(button(labels.note, () => events.push("save-duplicate"), { icon: "keep_pin" }));
     turns.push(node({ className: "from-user-container", innerText: user }), node({
       className: "to-user-container", querySelectorAll: (selector) => ({
         ".message-text-content": [node({ innerText: text })],
-        "button": complete ? [button("Save to note")] : [],
+        "button": markers,
       }[selector] ?? []),
     }));
   }
+  const close = button(labels.close, () => {
+    events.push("close-dialog");
+    world['[role="dialog"]'] = [];
+  }, { icon: "close" });
   function chooser() {
-    const paste = button("Copied text", () => { events.push("paste"); editor(); });
-    world['[role="dialog"]'] = [node({ querySelectorAll: () => [paste] })];
+    const paste = button(labels.paste, () => { events.push("paste"); editor(); }, { icon: "content_paste" });
+    const upload = button(labels.upload, () => events.push("upload"), { icon: "upload" });
+    const drive = button("Drive", () => events.push("drive"), { icon: "drive" });
+    world['[role="dialog"]'] = [node({ querySelectorAll: (s) => s === "button" ? [upload, drive, paste, close] : [] })];
   }
   function editor() {
-    const insert = button("Insert", () => {
+    const insert = button(labels.insert, () => {
       events.push("insert");
       if (sourceMode === "confirm") {
         sources.push(node());
         world['[role="dialog"]'] = [];
       }
     });
-    world['[role="dialog"]'] = [node({ querySelectorAll: (s) => s === "textarea" ? [pasted] : [insert] })];
+    world['[role="dialog"]'] = [node({ querySelectorAll: (s) => s === "textarea" ? [pasted] : [
+      button("Atrás", () => events.push("back")), insert, close,
+    ] })];
   }
   function setNotebook() {
     world = {
-      "button.submit-button": [button("Send", () => { events.push("send"); send(); })],
+      button: [otherSend, ...chatButtons, button("Crear cuaderno", () => events.push("wrong-create"))],
       "textarea.query-box-input": [prompt],
+      "textarea.query-box-textarea": [discovery],
+      textarea: [discovery, prompt],
       ".single-source-container": sources,
       ".from-user-container, .to-user-container": turns,
     };
     chooser();
-    const dialog = world['[role="dialog"]'][0];
-    const existing = dialog.querySelectorAll;
-    dialog.querySelectorAll = (s) => [...existing(s), button("Close", () => {
-      events.push("close-dialog");
-      world['[role="dialog"]'] = [];
-    })];
   }
   const locationObject = { get href() { return location; } };
   function evaluate(fn, arg) {
@@ -103,7 +135,9 @@ function fakePage(home, url, question) {
       events.push(target);
       location = target === home ? homeRedirect ?? target : target;
       world = {
-        button: Array.from({ length: createCount }, () => button("Create new notebook", create)),
+        button: [button("Crear cuaderno", () => events.push("wrong-create")),
+          button(`${labels.create} extra`, () => events.push("wrong-create")),
+          ...Array.from({ length: createCount }, () => button(labels.create, create, { icon: "add" }))],
         "a[href]": listed.map((href) => ({ href })),
       };
     },
@@ -119,14 +153,15 @@ function fakePage(home, url, question) {
     setHomeRedirect: (target) => { homeRedirect = target; },
     setTarget: (target) => { createTarget = target; }, setSourceMode: (mode) => { sourceMode = mode; },
     setLocation: (target) => { location = target; }, setListed: (links) => { listed = links; },
-    setOnFill: (fn) => { onFill = fn; }, duplicateSend: () => world["button.submit-button"].push(world["button.submit-button"][0]),
+    setOnFill: (fn) => { onFill = fn; }, duplicateSend: () => chatButtons.push(Object.assign({}, submit)),
+    removeChatSend: () => { chatButtons.length = 0; world.button = [otherSend]; },
   };
 }
 
-async function fixture(t) {
+async function fixture(t, language) {
   const root = await mkdtemp(join(tmpdir(), "gentle-flow-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const fake = fakePage(home, url, question);
+  const fake = fakePage(home, url, question, language);
   const browser = await launchGentleBrowser({ profileRoot: join(root, "profile"), executablePath: join(root, "fake") },
     async () => ({ pages: () => [fake.page], async close() {} }), { timeoutMs: 40, intervalMs: 1 });
   t.after(() => browser.close());
@@ -240,15 +275,34 @@ test("create plus pasted text and ask share one new notebook; output is bounded"
   assert.deepEqual(await f.browser.createNotebook("Blue is the fixture color."), {
     status: "ok", notebookId: id, source: "confirmed",
   });
-  f.setSend(() => f.reply("x".repeat(20000)));
+  f.setSend(() => f.reply("x".repeat(20000), { noteAria: false }));
   assert.deepEqual(await f.browser.askNotebook(id, question), {
     status: "ok", notebookId: id, submission: "confirmed", answer: "x".repeat(12000), truncated: true,
   });
   assert.deepEqual(f.events, [home, "create", "paste", ["fill", "Blue is the fixture color."], "insert", ["fill", question], "send"]);
 });
 
+test("Spanish create and pasted source use exact labels; ask returns only the completed answer text", async (t) => {
+  const f = await fixture(t, "es");
+  const source = "El color de prueba es el azul.";
+  const answer = "El color de prueba es el azul 1 .";
+  assert.deepEqual(await f.browser.createNotebook(source), { status: "ok", notebookId: id, source: "confirmed" });
+  f.setSend(() => f.reply(answer));
+  assert.deepEqual(await f.browser.askNotebook(id, question), { status: "ok", notebookId: id, submission: "confirmed", answer, truncated: false });
+  assert.deepEqual(f.events, [home, "create", "paste", ["fill", source], "insert", ["fill", question], "send"]);
+});
+
+test("Spanish ask closes the chooser and accepts the text-only completion marker", async (t) => {
+  const f = await fixture(t, "es");
+  assert.deepEqual(await f.browser.createNotebook(), { status: "ok", notebookId: id, source: "not_requested" });
+  const answer = "La respuesta de prueba.";
+  f.setSend(() => f.reply(answer, { noteAria: false }));
+  assert.deepEqual(await f.browser.askNotebook(id, question), { status: "ok", notebookId: id, submission: "confirmed", answer, truncated: false });
+  assert.deepEqual(f.events, [home, "create", "close-dialog", ["fill", question], "send"]);
+});
+
 test("missing or ambiguous create controls never click; outside targets never receive input", async (t) => {
-  const f = await fixture(t);
+  const f = await fixture(t, "es");
   for (const count of [0, 2]) {
     f.setCreateCount(count);
     assert.deepEqual(await f.browser.createNotebook(), { status: "ui_unavailable", creation: "not_attempted" });
@@ -341,13 +395,33 @@ test("an ambiguous send control does not fill or submit the question", async (t)
   assert.deepEqual(f.events, before);
 });
 
-test("a matching new user turn confirms submission but its placeholder is not an answer", async (t) => {
-  const f = await fixture(t);
-  await f.browser.createNotebook();
-  f.setSend(() => f.reply("Thinking…", { complete: false }));
+test("a discovery send is never used when the chat form has no send control", async (t) => {
+  const f = await fixture(t, "es");
+  assert.deepEqual(await f.browser.createNotebook("Fixture source"), { status: "ok", notebookId: id, source: "confirmed" });
+  f.removeChatSend();
+  const before = [...f.events];
+  assert.deepEqual(await f.browser.askNotebook(id, question), { status: "ui_unavailable", notebookId: id, submission: "not_attempted" });
+  assert.deepEqual(f.events, before);
+});
+
+test("ambiguous completion markers do not confirm an answer", async (t) => {
+  const f = await fixture(t, "es");
+  assert.deepEqual(await f.browser.createNotebook(), { status: "ok", notebookId: id, source: "not_requested" });
+  f.setSend(() => f.reply("La respuesta de prueba.", { duplicate: true }));
   assert.deepEqual(await f.browser.askNotebook(id, question), { status: "timeout", notebookId: id, submission: "confirmed" });
   assert.deepEqual(await f.browser.askNotebook(id, question), { status: "pending_turn", notebookId: id, submission: "not_attempted" });
   assert.deepEqual(f.events, [home, "create", "close-dialog", ["fill", question], "send"]);
+});
+
+test("a matching new user turn confirms submission but its placeholder is not an answer", async (t) => {
+  for (const [text, complete] of [["Thinking…", false], ["Checking the Details...", true]]) {
+    const f = await fixture(t);
+    assert.deepEqual(await f.browser.createNotebook(), { status: "ok", notebookId: id, source: "not_requested" });
+    f.setSend(() => f.reply(text, { complete }));
+    assert.deepEqual(await f.browser.askNotebook(id, question), { status: "timeout", notebookId: id, submission: "confirmed" });
+    assert.deepEqual(await f.browser.askNotebook(id, question), { status: "pending_turn", notebookId: id, submission: "not_attempted" });
+    assert.deepEqual(f.events, [home, "create", "close-dialog", ["fill", question], "send"]);
+  }
 });
 
 test("the NotebookLM refusal is distinct from an answer or timeout", async (t) => {

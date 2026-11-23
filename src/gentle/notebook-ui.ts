@@ -27,35 +27,59 @@ export function notebookUi({ href, operation, text, expires }: {
     !el.closest('[hidden], [inert], [aria-hidden="true"]') && getComputedStyle(el).visibility === "visible";
   const query = (root: Document | Element, selector: string) => [...root.querySelectorAll(selector)].filter(visible);
   const one = (nodes: Element[]) => nodes.length === 1 ? nodes[0] : undefined;
-  const named = (root: Document | Element, name: string, selector = "button") => one(query(root, selector)
-    .filter((button) => (button.getAttribute("aria-label") ?? (button as HTMLElement).innerText).trim().replace(/\s+/gu, " ") === name)) as HTMLButtonElement | undefined;
+  // Material icon ligatures are text nodes, but not part of the button label.
+  const labelText = (node: Node): string => {
+    if (node.nodeType === 3) return node.textContent ?? "";
+    if (node.nodeType !== 1) return "";
+    const el = node as Element;
+    if (el.matches('mat-icon, .material-icons, [class*="material-symbols"], [aria-hidden="true"], [hidden], [inert]')) return "";
+    const style = getComputedStyle(el);
+    if (style.display === "none" || style.visibility !== "visible") return "";
+    return [...node.childNodes].map(labelText).join("");
+  };
+  const named = (root: Document | Element, names: string[]) => one(query(root, "button")
+    .filter((button) => names.includes((button.getAttribute("aria-label") ?? labelText(button)).trim().replace(/\s+/gu, " ")))) as HTMLButtonElement | undefined;
+  const copied = ["Copied text", "Texto copiado"];
+  const insert = ["Insert", "Insertar"];
+  const chatInput = () => one(query(document, "textarea.query-box-input"));
+  const chatForm = (field: Element | undefined) => {
+    const form = field?.closest("form");
+    return field instanceof HTMLTextAreaElement && field.form === form ? form : undefined;
+  };
+  const chatSend = (form: Element) => one(query(form, "button").filter((el) => {
+    const button = el as HTMLButtonElement;
+    const label = button.getAttribute("aria-label");
+    return button.form === form && (label === "Send" || label === "Enviar");
+  })) as HTMLButtonElement | undefined;
   const enabled = (node: Element) => !node.matches(':disabled, [aria-disabled="true"]');
   const dialogs = query(document, '[role="dialog"]');
   const dialog = one(dialogs);
   const sources = query(document, ".single-source-container");
   if (operation === "sources") return {
     ...result("ready"), sourceCount: sources.length, dialogCount: dialogs.length,
-    chooser: !!dialog && !!named(dialog, "Copied text"),
+    chooser: !!dialog && !!named(dialog, copied),
   };
   if (operation === "dismiss" && dialogs.length === 0) return result("ready");
 
   let button: HTMLButtonElement | undefined;
   let input: Element | undefined;
+  let form: Element | undefined;
   const prior = operation === "send" ? query(document, ".from-user-container, .to-user-container") : [];
   const priorTexts = prior.map((node) => (node as HTMLElement).innerText);
   const knownIds = operation === "create" ? [...document.querySelectorAll<HTMLAnchorElement>("a[href]")]
     .map((link) => /^https:\/\/notebook(?:lm)?\.google\.com\/notebook\/([0-9a-f-]{36})$/u.exec(link.href)?.[1])
     .filter((id): id is string => id !== undefined) : [];
-  if (operation === "create" && dialogs.length === 0) button = named(document, "Create new notebook");
-  if (operation === "paste" && dialog && sources.length === 0) button = named(dialog, "Copied text");
+  if (operation === "create" && dialogs.length === 0) button = named(document, ["New notebook", "Nuevo cuaderno"]);
+  if (operation === "paste" && dialog && sources.length === 0) button = named(dialog, copied);
   if (operation === "insert" && dialog && sources.length === 0) {
-    button = named(dialog, "Insert");
+    button = named(dialog, insert);
     input = one(query(dialog, "textarea"));
   }
-  if (operation === "dismiss" && dialog && named(dialog, "Copied text")) button = named(dialog, "Close");
+  if (operation === "dismiss" && dialog && named(dialog, copied)) button = named(dialog, ["Close", "Cerrar"]);
   if (operation === "send" && dialogs.length === 0) {
-    button = named(document, "Send", "button.submit-button");
-    input = one(query(document, "textarea.query-box-input"));
+    input = chatInput();
+    form = chatForm(input) ?? undefined;
+    button = form && chatSend(form);
   }
   if (!button) return result("missing");
   if (text !== undefined) {
@@ -67,11 +91,11 @@ export function notebookUi({ href, operation, text, expires }: {
     input.dispatchEvent(new Event("input", { bubbles: true }));
     // An input handler may move the page, replace the controls, or leave submit disabled.
     const currentDialogs = query(document, '[role="dialog"]');
-    const current = operation === "send" && currentDialogs.length === 0
-      ? named(document, "Send", "button.submit-button")
+    const field = operation === "send" ? chatInput() : dialog && one(query(dialog, "textarea"));
+    const current = operation === "send" && currentDialogs.length === 0 && form && chatForm(field) === form
+      ? chatSend(form)
       : operation === "insert" && dialog && one(currentDialogs) === dialog &&
-        query(document, ".single-source-container").length === 0 && named(dialog, "Insert");
-    const field = operation === "send" ? one(query(document, "textarea.query-box-input")) : dialog && one(query(dialog, "textarea"));
+        query(document, ".single-source-container").length === 0 && named(dialog, insert);
     if (location.href !== href) return result("redirect");
     if (current !== button || field !== input || input.value !== text) return result("missing");
     if (operation === "send") {
@@ -106,13 +130,28 @@ export function inspectTurn(state: ReturnType<typeof notebookUi>, { href, questi
   if (extra || !user?.matches(".from-user-container") ||
       normalize((user as HTMLElement).innerText) !== normalize(question)) return result(false);
   if (!response?.matches(".to-user-container") || response.closest('[aria-busy="true"]')) return result(true);
-  const complete = [...response.querySelectorAll("button")].filter((button) => visible(button) &&
-    !button.matches(':disabled, [aria-disabled="true"]') &&
-    (button.getAttribute("aria-label") ?? button.innerText).trim() === "Save to note");
+  // Playwright serializes this callback separately from notebookUi.
+  const labelText = (node: Node): string => {
+    if (node.nodeType === 3) return node.textContent ?? "";
+    if (node.nodeType !== 1) return "";
+    const el = node as Element;
+    if (el.matches('mat-icon, .material-icons, [class*="material-symbols"], [aria-hidden="true"], [hidden], [inert]')) return "";
+    const style = getComputedStyle(el);
+    if (style.display === "none" || style.visibility !== "visible") return "";
+    return [...node.childNodes].map(labelText).join("");
+  };
+  const noteText = ["Save to note", "Guardar en las notas"];
+  const noteAria = [...noteText, "Save message to a note", "Guardar el mensaje en una nota"];
+  const complete = [...response.querySelectorAll("button")].filter((button) => {
+    if (!visible(button) || button.matches(':disabled, [aria-disabled="true"]')) return false;
+    const aria = button.getAttribute("aria-label");
+    return aria === null ? noteText.includes(normalize(labelText(button))) : noteAria.includes(aria.trim());
+  });
   const texts = [...response.querySelectorAll<HTMLElement>(".message-text-content")].filter(visible);
   if (texts.length !== 1) return result(true);
   const text = texts[0].innerText.trim();
-  if (!text || normalize(text) === normalize(question) || /^(thinking|generating|loading)\s*(?:\.{3}|…)?$/iu.test(text) ||
+  if (!text || normalize(text) === normalize(question) || text === "Checking the Details..." ||
+      /^(thinking|generating|loading)\s*(?:\.{3}|…)?$/iu.test(text) ||
       state.priorTexts.some((prior) => normalize(prior) === normalize(text))) return result(true);
   if (text === "The system was unable to answer." || /^NotebookLM can[’']t answer this question\.?$/u.test(text)) {
     return result(true, "", false, true);
