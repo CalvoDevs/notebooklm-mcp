@@ -14,6 +14,7 @@ const id = "11111111-2222-4333-8444-555555555555";
 const url = `${home}notebook/${id}`;
 const question = "What color is the fixture?";
 const addSource = "?addSource=true";
+const creating = `${home}notebook/creating`;
 
 // Runs the actual browser callbacks against synthetic nodes, without Chromium.
 function fakePage(home, url, question, language = "en") {
@@ -30,6 +31,8 @@ function fakePage(home, url, question, language = "en") {
   let createControls;
   let sourceMode = "confirm";
   let createTarget = url;
+  let postClickLocations = [];
+  let remainingLocations = [];
   let homeRedirect;
   let listed = [];
   let onFill = () => {};
@@ -38,6 +41,7 @@ function fakePage(home, url, question, language = "en") {
   const create = () => {
     events.push("create");
     location = createTarget;
+    remainingLocations = [...postClickLocations];
     setNotebook();
   };
   const node = (attrs = {}) => Object.assign({
@@ -140,7 +144,10 @@ function fakePage(home, url, question, language = "en") {
     }
   }
   const page = {
-    url: () => location,
+    url() {
+      if (remainingLocations.length) location = remainingLocations.shift();
+      return location;
+    },
     async goto(target) {
       events.push(target);
       location = target === home ? homeRedirect ?? target : target;
@@ -163,7 +170,8 @@ function fakePage(home, url, question, language = "en") {
     setCreateControls: (controls) => { createControls = controls; },
     createPolls: () => createPolls,
     setHomeRedirect: (target) => { homeRedirect = target; },
-    setTarget: (target) => { createTarget = target; }, setSourceMode: (mode) => { sourceMode = mode; },
+    setTarget: (target) => { createTarget = target; }, setPostClickLocations: (urls) => { postClickLocations = urls; },
+    setSourceMode: (mode) => { sourceMode = mode; },
     setLocation: (target) => { location = target; }, setListed: (links) => { listed = links; },
     delayChooser: (polls) => { chooserPolls = polls; }, setOnPaste: (fn) => { onPaste = fn; },
     setOnFill: (fn) => { onFill = fn; }, duplicateSend: () => chatButtons.push(Object.assign({}, submit)),
@@ -377,6 +385,49 @@ test("a create click that redirects to the public page leaves creation unknown w
   assert.deepEqual(await f.browser.createNotebook("not inserted"), {
     status: "user_action_required", creation: "unknown",
   });
+  assert.deepEqual(f.events, [home, "create"]);
+});
+
+test("create waits through the exact creating route before confirming either final notebook URL", async (t) => {
+  for (const finalUrl of [url + addSource, url]) {
+    const f = await fixture(t);
+    f.setTarget(home);
+    f.setPostClickLocations([home, creating, creating, finalUrl]);
+    f.delayChooser(3);
+    assert.deepEqual(await f.browser.createNotebook(), { status: "ok", notebookId: id, source: "not_requested" });
+    assert.equal(f.page.url(), finalUrl);
+    assert.deepEqual(f.events, [home, "create"]);
+  }
+});
+
+test("a notebook stuck at creating times out without another click or granting ownership", async (t) => {
+  const f = await fixture(t);
+  f.setTarget(creating);
+  const start = Date.now();
+  assert.deepEqual(await f.browser.createNotebook("not inserted"), { status: "timeout", creation: "unknown" });
+  assert.ok(Date.now() - start >= flowTiming.timeoutMs);
+  assert.deepEqual(await f.browser.askNotebook(id, question), { status: "not_created_here", submission: "not_attempted" });
+  assert.deepEqual(f.events, [home, "create"]);
+});
+
+test("creating route lookalikes stop create without granting ownership", async (t) => {
+  for (const target of [creating + "/", creating + "?x=1", creating + "#a",
+    creating.replace(home, "https://notebooklm.google.com/"), `${home}notebook/Creating`]) {
+    const f = await fixture(t);
+    f.setTarget(target);
+    assert.deepEqual(await f.browser.createNotebook("not inserted"), { status: "untrusted_target", creation: "unknown" });
+    assert.deepEqual(await f.browser.askNotebook(id, question), { status: "not_created_here", submission: "not_attempted" });
+    assert.deepEqual(f.events, [home, "create"]);
+  }
+});
+
+test("creating is not a dashboard, standalone navigation target, or ask target", async (t) => {
+  const f = await fixture(t);
+  assert.deepEqual(await f.browser.createNotebook(), { status: "ok", notebookId: id, source: "not_requested" });
+  f.setLocation(creating);
+  assert.deepEqual(await f.browser.openHome(), { status: "untrusted_target" });
+  assert.deepEqual(await f.browser.openNotebook(id), { status: "untrusted_target" });
+  assert.deepEqual(await f.browser.askNotebook(id, question), { status: "untrusted_target", submission: "not_attempted" });
   assert.deepEqual(f.events, [home, "create"]);
 });
 

@@ -1,5 +1,5 @@
 import type { NavigationResult } from "./browser.js";
-import { ADD_SOURCE_SUFFIX, isNotebookId, notebookLocation } from "./notebook-target.js";
+import { ADD_SOURCE_SUFFIX, isNotebookId, NOTEBOOK_HOME, notebookLocation } from "./notebook-target.js";
 import { answerLimit, inspectTurn, notebookUi, questionLimit, sourceLimit, validText, type NotebookPage } from "./notebook-ui.js";
 
 export type FlowTiming = { timeoutMs: number; intervalMs: number };
@@ -70,6 +70,8 @@ export function notebookFlow(
     const home = page.url();
     if (notebookLocation(home).kind !== "home") return fail(targetFailure(home));
     const { ui, wait, expires } = budget();
+    const awaitingNotebook = (href: string) => href === home || href === `${NOTEBOOK_HOME}notebook/creating`;
+    let clicked = false;
     let target: ReturnType<typeof notebookTarget> | undefined;
     try {
       let click;
@@ -95,8 +97,9 @@ export function notebookFlow(
         if (afterWait !== home) return fail(targetFailure(afterWait));
         if (Date.now() >= expires) return fail("ui_unavailable");
       }
+      clicked = true;
       let href = click.href;
-      while (href === home) {
+      while (awaitingNotebook(href)) {
         await wait();
         href = page.url();
       }
@@ -137,7 +140,8 @@ export function notebookFlow(
       }
     } catch {
       const current = page.url();
-      return fail((target ? target.matches(current) : current === home || notebookLocation(current).kind === "notebook")
+      return fail((target ? target.matches(current) : current === home ||
+        (clicked && awaitingNotebook(current)) || notebookLocation(current).kind === "notebook")
         ? "timeout" : targetFailure(current));
     }
   }
