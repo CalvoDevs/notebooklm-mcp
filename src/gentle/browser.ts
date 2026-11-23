@@ -86,9 +86,13 @@ export async function launchGentleBrowser(
   }
 
   async function navigate(id?: string): Promise<NavigationResult> {
-    const before = notebookLocation(page.url());
+    const startingUrl = page.url();
+    const before = notebookLocation(startingUrl);
     if (before.kind === "sign_in") return { status: "user_action_required" };
-    if (before.kind === "untrusted") return { status: "untrusted_target" };
+    // The add-source variant is for the created notebook flow, not navigation.
+    if (before.kind === "untrusted" || (before.kind === "notebook" && before.href !== startingUrl)) {
+      return { status: "untrusted_target" };
+    }
 
     let failed = false;
     try {
@@ -97,9 +101,10 @@ export async function launchGentleBrowser(
     } catch {
       failed = true;
     }
-    const after = notebookLocation(page.url());
+    const destination = page.url();
+    const after = notebookLocation(destination);
     if (after.kind === "sign_in") return { status: "user_action_required" };
-    if (after.kind === "untrusted" || (after.kind === "notebook" && after.id !== id)) {
+    if (after.kind === "untrusted" || (after.kind === "notebook" && (after.id !== id || after.href !== destination))) {
       return { status: "untrusted_target" };
     }
     if (failed || closing) return { status: "navigation_failed" };

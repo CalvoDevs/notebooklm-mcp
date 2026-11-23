@@ -116,7 +116,7 @@ test("navigation refuses untrusted starting pages and does not accept untrusted 
     notebook("https://notebooklm.google.com:443/"), notebook("https://NOTEBOOK.GOOGLE.COM/"),
     notebook("https://notebook.google.com/other/../"), notebook("https://%6eotebook.google.com/"),
     notebook("https://notebook.google.com/", `%31${id.slice(1)}`), `${notebook(home)}/extra`,
-    notebook(redirectHome, "not-a-uuid"),
+    notebook(redirectHome, "not-a-uuid"), `${notebook(home)}?addSource=true`,
   ];
   for (const url of untrusted) {
     stub.current = url;

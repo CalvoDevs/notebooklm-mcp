@@ -13,15 +13,16 @@ type Operation = "create" | "paste" | "insert" | "dismiss" | "send" | "sources";
 
 // Runs in the top-level document. Resolve unique controls and check the exact URL
 // in the same browser task as the action. Never retry a click or use fallbacks.
-export function notebookUi({ href, operation, text, expires }: {
-  href: string; operation: Operation; text?: string; expires: number;
+export function notebookUi({ href, alternateHref, addSourceSuffix, operation, text, expires }: {
+  href: string; alternateHref?: string; addSourceSuffix: string; operation: Operation; text?: string; expires: number;
 }) {
   const result = (state: "ready" | "missing" | "unavailable" | "redirect" | "expired", attempted = false) => ({
     state, attempted, href: location.href, sourceCount: 0, dialogCount: 0, chooser: false,
     prior: [] as Element[], priorTexts: [] as string[], knownIds: [] as string[],
   });
-  const allowed = () => location.href === href && Date.now() < expires;
-  if (!allowed()) return result(location.href !== href ? "redirect" : "expired");
+  const atTarget = () => location.href === href || location.href === alternateHref;
+  const allowed = () => atTarget() && Date.now() < expires;
+  if (!allowed()) return result(atTarget() ? "expired" : "redirect");
 
   const visible = (el: Element) => el.getClientRects().length !== 0 &&
     !el.closest('[hidden], [inert], [aria-hidden="true"]') && getComputedStyle(el).visibility === "visible";
@@ -68,7 +69,10 @@ export function notebookUi({ href, operation, text, expires }: {
   const prior = operation === "send" ? query(document, ".from-user-container, .to-user-container") : [];
   const priorTexts = prior.map((node) => (node as HTMLElement).innerText);
   const knownIds = operation === "create" ? [...document.querySelectorAll<HTMLAnchorElement>("a[href]")]
-    .map((link) => /^https:\/\/notebook(?:lm)?\.google\.com\/notebook\/([0-9a-f-]{36})$/u.exec(link.href)?.[1])
+    .map((link) => {
+      const plain = link.href.endsWith(addSourceSuffix) ? link.href.slice(0, -addSourceSuffix.length) : link.href;
+      return /^https:\/\/notebook(?:lm)?\.google\.com\/notebook\/([0-9a-f-]{36})$/u.exec(plain)?.[1];
+    })
     .filter((id): id is string => id !== undefined) : [];
   if (operation === "create") {
     if (dialogs.length !== 0) return result("unavailable");
@@ -93,7 +97,7 @@ export function notebookUi({ href, operation, text, expires }: {
     if (!(input instanceof HTMLTextAreaElement) || !enabled(input) || input.readOnly || input.value !== "") return result("missing");
     const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
     if (!setValue) return result("missing");
-    if (!allowed()) return result(location.href !== href ? "redirect" : "expired");
+    if (!allowed()) return result(atTarget() ? "expired" : "redirect");
     setValue.call(input, text);
     input.dispatchEvent(new Event("input", { bubbles: true }));
     // An input handler may move the page, replace the controls, or leave submit disabled.
@@ -103,7 +107,7 @@ export function notebookUi({ href, operation, text, expires }: {
       ? chatSend(form)
       : operation === "insert" && dialog && one(currentDialogs) === dialog &&
         query(document, ".single-source-container").length === 0 && named(dialog, insert);
-    if (location.href !== href) return result("redirect");
+    if (!atTarget()) return result("redirect");
     if (current !== button || field !== input || input.value !== text) return result("missing");
     if (operation === "send") {
       const currentTurns = query(document, ".from-user-container, .to-user-container");
@@ -112,20 +116,20 @@ export function notebookUi({ href, operation, text, expires }: {
     }
   }
   if (!enabled(button)) return result("missing");
-  if (!allowed()) return result(location.href !== href ? "redirect" : "expired");
+  if (!allowed()) return result(atTarget() ? "expired" : "redirect");
   button.click();
   return { ...result("ready", true), prior, priorTexts, knownIds, sourceCount: sources.length };
 }
 
 // The handle retains the pre-click DOM node identities in the same document.
 // A rerender that replaces history is inconclusive, even if all texts match.
-export function inspectTurn(state: ReturnType<typeof notebookUi>, { href, question, limit }: {
-  href: string; question: string; limit: number;
+export function inspectTurn(state: ReturnType<typeof notebookUi>, { href, alternateHref, question, limit }: {
+  href: string; alternateHref: string; question: string; limit: number;
 }) {
   const result = (matched: boolean, answer = "", truncated = false, refused = false) => ({
     href: location.href, matched, answer, truncated, refused,
   });
-  if (location.href !== href) return result(false);
+  if (location.href !== href && location.href !== alternateHref) return result(false);
   const visible = (el: Element) => el.getClientRects().length !== 0 &&
     !el.closest('[hidden], [inert], [aria-hidden="true"]') && getComputedStyle(el).visibility === "visible";
   const turns = [...document.querySelectorAll(".from-user-container, .to-user-container")].filter(visible);

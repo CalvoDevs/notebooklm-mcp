@@ -13,6 +13,7 @@ const home = "https://notebook.google.com/";
 const id = "11111111-2222-4333-8444-555555555555";
 const url = `${home}notebook/${id}`;
 const question = "What color is the fixture?";
+const addSource = "?addSource=true";
 
 // Runs the actual browser callbacks against synthetic nodes, without Chromium.
 function fakePage(home, url, question, language = "en") {
@@ -32,6 +33,8 @@ function fakePage(home, url, question, language = "en") {
   let homeRedirect;
   let listed = [];
   let onFill = () => {};
+  let onPaste = () => {};
+  let chooserPolls = 0;
   const create = () => {
     events.push("create");
     location = createTarget;
@@ -89,7 +92,7 @@ function fakePage(home, url, question, language = "en") {
     world['[role="dialog"]'] = [];
   }, { icon: "close" });
   function chooser() {
-    const paste = button(labels.paste, () => { events.push("paste"); editor(); }, { icon: "content_paste" });
+    const paste = button(labels.paste, () => { events.push("paste"); onPaste(); editor(); }, { icon: "content_paste" });
     const upload = button(labels.upload, () => events.push("upload"), { icon: "upload" });
     const drive = button("Drive", () => events.push("drive"), { icon: "drive" });
     world['[role="dialog"]'] = [node({ querySelectorAll: (s) => s === "button" ? [upload, drive, paste, close] : [] })];
@@ -115,7 +118,7 @@ function fakePage(home, url, question, language = "en") {
       ".single-source-container": sources,
       ".from-user-container, .to-user-container": turns,
     };
-    chooser();
+    if (!chooserPolls) chooser();
   }
   const locationObject = { get href() { return location; } };
   function evaluate(fn, arg) {
@@ -123,6 +126,7 @@ function fakePage(home, url, question, language = "en") {
       createPolls++;
       if (createControls) world.button = Array.from({ length: createControls(createPolls) }, () => button(labels.create, create));
     }
+    if (arg?.operation === "sources" && chooserPolls && --chooserPolls === 0) chooser();
     const keys = ["location", "document", "HTMLTextAreaElement", "getComputedStyle"];
     const saved = keys.map((key) => Object.getOwnPropertyDescriptor(globalThis, key));
     const values = [locationObject, { querySelectorAll: (selector) => world[selector] ?? [] }, Textarea, () => ({ visibility: "visible" })];
@@ -161,6 +165,7 @@ function fakePage(home, url, question, language = "en") {
     setHomeRedirect: (target) => { homeRedirect = target; },
     setTarget: (target) => { createTarget = target; }, setSourceMode: (mode) => { sourceMode = mode; },
     setLocation: (target) => { location = target; }, setListed: (links) => { listed = links; },
+    delayChooser: (polls) => { chooserPolls = polls; }, setOnPaste: (fn) => { onPaste = fn; },
     setOnFill: (fn) => { onFill = fn; }, duplicateSend: () => chatButtons.push(Object.assign({}, submit)),
     removeChatSend: () => { chatButtons.length = 0; world.button = [otherSend]; },
   };
@@ -372,6 +377,68 @@ test("a create click that redirects to the public page leaves creation unknown w
   assert.deepEqual(await f.browser.createNotebook("not inserted"), {
     status: "user_action_required", creation: "unknown",
   });
+  assert.deepEqual(f.events, [home, "create"]);
+});
+
+test("create accepts the exact add-source variant and waits for the chooser", async (t) => {
+  const f = await fixture(t);
+  f.setTarget(url + addSource);
+  f.delayChooser(3);
+  assert.deepEqual(await f.browser.createNotebook(), { status: "ok", notebookId: id, source: "not_requested" });
+  assert.equal(f.page.url(), url + addSource);
+  assert.deepEqual(f.events, [home, "create"]);
+});
+
+test("paste, insert and ask stay bound to the new notebook across URL variants", async (t) => {
+  for (const changeOn of ["paste", "input", "ask"]) {
+    const f = await fixture(t);
+    const plain = () => f.setLocation(url);
+    f.setTarget(url + addSource);
+    if (changeOn === "paste") f.setOnPaste(plain);
+    if (changeOn === "input") f.setOnFill(plain);
+    assert.deepEqual(await f.browser.createNotebook("Fixture"), { status: "ok", notebookId: id, source: "confirmed" });
+    if (changeOn === "ask") {
+      assert.equal(f.page.url(), url + addSource);
+      f.setOnFill(plain);
+    }
+    assert.deepEqual(await f.browser.askNotebook(id, question), {
+      status: "ok", notebookId: id, submission: "confirmed", answer: "The fixture is blue.", truncated: false,
+    });
+    assert.equal(f.page.url(), url);
+    assert.deepEqual(f.events, [home, "create", "paste", ["fill", "Fixture"], "insert", ["fill", question], "send"]);
+  }
+});
+
+test("create rejects add-source lookalikes without granting notebook ownership", async (t) => {
+  for (const suffix of ["?addSource=false", "?addSource=true&x=1", "?addSource=true#a", "?addsource=true",
+    "?addSource=true&addSource=true"]) {
+    const f = await fixture(t);
+    f.setTarget(url + suffix);
+    assert.deepEqual(await f.browser.createNotebook("not inserted"), { status: "untrusted_target", creation: "unknown" });
+    assert.deepEqual(await f.browser.askNotebook(id, question), { status: "not_created_here", submission: "not_attempted" });
+    assert.deepEqual(f.events, [home, "create"]);
+  }
+});
+
+test("known notebook links in either variant block creation on the add-source URL", async (t) => {
+  for (const suffix of ["", addSource]) {
+    const f = await fixture(t);
+    f.setListed([url.replace(home, "https://notebooklm.google.com/") + suffix]);
+    f.setTarget(url + addSource);
+    assert.deepEqual(await f.browser.createNotebook("not inserted"), { status: "untrusted_target", creation: "unknown" });
+    assert.deepEqual(await f.browser.askNotebook(id, question), { status: "not_created_here", submission: "not_attempted" });
+    assert.deepEqual(f.events, [home, "create"]);
+  }
+});
+
+test("ask rejects add-source pages for other IDs or hosts", async (t) => {
+  const f = await fixture(t);
+  assert.deepEqual(await f.browser.createNotebook(), { status: "ok", notebookId: id, source: "not_requested" });
+  for (const target of [`${home}notebook/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee`, url.replace(home, "https://notebooklm.google.com/"),
+    url.replace(home, "https://example.invalid/")]) {
+    f.setLocation(target + addSource);
+    assert.deepEqual(await f.browser.askNotebook(id, question), { status: "untrusted_target", submission: "not_attempted" });
+  }
   assert.deepEqual(f.events, [home, "create"]);
 });
 

@@ -1,5 +1,5 @@
 import type { NavigationResult } from "./browser.js";
-import { isNotebookId, notebookLocation } from "./notebook-target.js";
+import { ADD_SOURCE_SUFFIX, isNotebookId, notebookLocation } from "./notebook-target.js";
 import { answerLimit, inspectTurn, notebookUi, questionLimit, sourceLimit, validText, type NotebookPage } from "./notebook-ui.js";
 
 export type FlowTiming = { timeoutMs: number; intervalMs: number };
@@ -18,6 +18,11 @@ function targetFailure(url: string): Failure {
   return notebookLocation(url).kind === "sign_in" ? "user_action_required" : "untrusted_target";
 }
 
+function notebookTarget(href: string) {
+  const alternateHref = href + ADD_SOURCE_SUFFIX;
+  return { href, alternateHref, matches: (url: string) => url === href || url === alternateHref };
+}
+
 export function notebookFlow(
   page: NotebookPage & { url(): string },
   openHome: () => Promise<NavigationResult>,
@@ -26,6 +31,12 @@ export function notebookFlow(
   // Only the most recently confirmed notebook is a workflow target. Never
   // navigate to an ID supplied by a tool caller or infer ownership from the URL.
   let created: { id: string; href: string; pendingTurn: boolean } | undefined;
+
+  function redirected(target: ReturnType<typeof notebookTarget>, observedHref: string): Failure | undefined {
+    if (!target.matches(observedHref)) return targetFailure(observedHref);
+    const current = page.url();
+    if (!target.matches(current)) return targetFailure(current);
+  }
 
   function budget() {
     const expires = Date.now() + timeoutMs;
@@ -42,8 +53,9 @@ export function notebookFlow(
       }
     };
     const wait = () => run(() => new Promise<void>((resolve) => setTimeout(resolve, intervalMs)));
-    const ui = (href: string, operation: Parameters<typeof notebookUi>[0]["operation"], text?: string) =>
-      run(() => page.evaluate(notebookUi, { href, operation, text, expires }));
+    const ui = ({ href, alternateHref }: { href: string; alternateHref?: string },
+      operation: Parameters<typeof notebookUi>[0]["operation"], text?: string) =>
+      run(() => page.evaluate(notebookUi, { href, alternateHref, addSourceSuffix: ADD_SOURCE_SUFFIX, operation, text, expires }));
     return { run, wait, ui, expires };
   }
 
@@ -58,12 +70,13 @@ export function notebookFlow(
     const home = page.url();
     if (notebookLocation(home).kind !== "home") return fail(targetFailure(home));
     const { ui, wait, expires } = budget();
+    let target: ReturnType<typeof notebookTarget> | undefined;
     try {
       let click;
       let waitingForControl = false;
       for (;;) {
         creation = "unknown";
-        click = await ui(home, "create");
+        click = await ui({ href: home }, "create");
         if (click.attempted) break;
         creation = "not_attempted";
         const current = page.url();
@@ -88,29 +101,35 @@ export function notebookFlow(
         href = page.url();
       }
       const location = notebookLocation(href);
-      if (location.kind !== "notebook" || page.url() !== href || location.id === created?.id ||
+      if (location.kind !== "notebook" || location.id === created?.id ||
           click.knownIds.includes(location.id)) return fail(targetFailure(href));
+      target = notebookTarget(location.href);
+      if (!target.matches(page.url())) return fail(targetFailure(page.url()));
       // New notebook creation is expected to open the source chooser. A URL
       // alone does not confirm creation: it could be a notebook already open.
       for (;;) {
-        const view = await ui(href, "sources");
-        if (view.state === "redirect" || page.url() !== href) return fail(targetFailure(page.url()));
+        const view = await ui(target, "sources");
+        const failure = redirected(target, view.href);
+        if (failure) return fail(failure);
         if (view.state === "ready" && view.dialogCount === 1 && view.sourceCount === 0 && view.chooser) break;
         await wait();
       }
-      notebook = created = { href, id: location.id, pendingTurn: false };
+      notebook = created = { href: location.href, id: location.id, pendingTurn: false };
       if (sourceText === undefined) return { status: "ok", notebookId: notebook.id, source: "not_requested" };
-      const paste = await ui(href, "paste");
-      if (page.url() !== href || paste.href !== href) return fail(targetFailure(page.url()));
+      const paste = await ui(target, "paste");
+      const pasteFailure = redirected(target, paste.href);
+      if (pasteFailure) return fail(pasteFailure);
       if (!paste.attempted) return fail(paste.state === "expired" ? "timeout" : "ui_unavailable");
       source = "unknown";
-      const insert = await ui(href, "insert", sourceText);
+      const insert = await ui(target, "insert", sourceText);
       if (!insert.attempted) source = "not_attempted";
-      if (page.url() !== href || insert.href !== href) return fail(targetFailure(page.url()));
+      const insertFailure = redirected(target, insert.href);
+      if (insertFailure) return fail(insertFailure);
       if (!insert.attempted) return fail(insert.state === "expired" ? "timeout" : "ui_unavailable");
       for (;;) {
-        const current = await ui(href, "sources");
-        if (current.href !== href || page.url() !== href) return fail(targetFailure(page.url()));
+        const current = await ui(target, "sources");
+        const failure = redirected(target, current.href);
+        if (failure) return fail(failure);
         if (current.state === "ready" && current.dialogCount === 0 && current.sourceCount === insert.sourceCount + 1) {
           return { status: "ok", notebookId: notebook.id, source: "confirmed" };
         }
@@ -118,7 +137,8 @@ export function notebookFlow(
       }
     } catch {
       const current = page.url();
-      return fail(current === (notebook?.href ?? home) || (!notebook && notebookLocation(current).kind === "notebook") ? "timeout" : targetFailure(current));
+      return fail((target ? target.matches(current) : current === home || notebookLocation(current).kind === "notebook")
+        ? "timeout" : targetFailure(current));
     }
   }
 
@@ -127,30 +147,36 @@ export function notebookFlow(
     if (!isNotebookId(id) || !validText(question, questionLimit)) return { status: "invalid_input", submission: notAttempted };
     if (created?.id !== id) return { status: "not_created_here", submission: notAttempted };
     const notebook = created;
-    const { href } = notebook;
+    const target = notebookTarget(notebook.href);
+    const { href, alternateHref } = target;
     if (notebook.pendingTurn) return { status: "pending_turn", notebookId: id, submission: notAttempted };
     let submission: Pending | "confirmed" = notAttempted;
     const fail = (status: Failure): AskResult => ({ status, notebookId: id, submission });
-    if (page.url() !== href) return { status: targetFailure(page.url()), submission };
+    if (!target.matches(page.url())) return { status: targetFailure(page.url()), submission };
     const { run, wait, ui, expires } = budget();
     let state: Awaited<ReturnType<typeof page.evaluateHandle<ReturnType<typeof notebookUi>, Parameters<typeof notebookUi>[0]>>> | undefined;
     try {
-      const dismiss = await ui(href, "dismiss");
-      if (dismiss.href !== href || page.url() !== href) return fail(targetFailure(page.url()));
+      const dismiss = await ui(target, "dismiss");
+      const dismissFailure = redirected(target, dismiss.href);
+      if (dismissFailure) return fail(dismissFailure);
       if (dismiss.state !== "ready") return fail(dismiss.state === "expired" ? "timeout" : "ui_unavailable");
       submission = "unknown";
       notebook.pendingTurn = true;
-      state = await run(() => page.evaluateHandle(notebookUi, { href, operation: "send" as const, text: question, expires }));
+      state = await run(() => page.evaluateHandle(notebookUi, {
+        href, alternateHref, addSourceSuffix: ADD_SOURCE_SUFFIX, operation: "send" as const, text: question, expires,
+      }));
       const send = await run(() => state!.evaluate(({ attempted, href, state }) => ({ attempted, href, state })));
       if (!send.attempted) {
         submission = notAttempted;
         notebook.pendingTurn = false;
       }
-      if (send.href !== href || page.url() !== href) return fail(targetFailure(page.url()));
+      const sendFailure = redirected(target, send.href);
+      if (sendFailure) return fail(sendFailure);
       if (!send.attempted) return fail(send.state === "expired" ? "timeout" : "ui_unavailable");
       for (;;) {
-        const turn = await run(() => state!.evaluate(inspectTurn, { href, question, limit: answerLimit }));
-        if (turn.href !== href || page.url() !== href) return fail(targetFailure(page.url()));
+        const turn = await run(() => state!.evaluate(inspectTurn, { href, alternateHref, question, limit: answerLimit }));
+        const failure = redirected(target, turn.href);
+        if (failure) return fail(failure);
         if (turn.matched) submission = "confirmed";
         if (turn.refused) {
           notebook.pendingTurn = false;
@@ -163,7 +189,7 @@ export function notebookFlow(
         await wait();
       }
     } catch {
-      return fail(page.url() === href ? "timeout" : targetFailure(page.url()));
+      return fail(target.matches(page.url()) ? "timeout" : targetFailure(page.url()));
     } finally {
       void state?.dispose().catch(() => {});
     }
