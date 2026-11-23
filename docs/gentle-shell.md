@@ -33,7 +33,9 @@ Set both variables in the stdio subprocess environment:
 
 The first valid create request with both settings starts the visible browser. It uses `playwright-core` 1.65.1 (Node 20 or newer) and requires the Chromium sandbox. It does not download Chromium or retry without the sandbox. Flatpak Chrome has not been verified. Keep the profile separate from everyday browsing and run only one instance against it.
 
-If Google requires sign-in, the request returns `user_action_required` without clicking on the sign-in page. Sign in yourself in the visible dedicated browser and return to NotebookLM home before requesting create again. There is no MCP credential tool. The server does not enter credentials or read, export, or import browser session data. If a pending mutation was reported as `unknown`, inspect its outcome before doing anything else.
+If the browser is already on Google sign-in or the public NotebookLM page at `https://notebook.google.com/trynow` (with or without the trailing slash), or reaches one of those pages while opening NotebookLM home, create returns `user_action_required` with `creation: "not_attempted"`. The server stops without clicking Create or navigating further. If a click on Create from the dashboard redirects to one of those pages before creation is confirmed, the result is `user_action_required` with `creation: "unknown"`. The server does not retry.
+
+Keep the same Gentle Shell session open. Sign in yourself in the visible dedicated browser opened by the MCP. Before requesting create again, check that this browser shows the actual NotebookLM dashboard with the notebook list and a create control. The exact URL `https://notebook.google.com/?pli=1` is also accepted as a dashboard URL; the address alone does not confirm sign-in. The server does not sign in, switch browsers or profiles, or read, export, or import browser session data. If you cannot confirm the dashboard or a mutation returns `unknown`, stop and inspect the browser before making another request.
 
 ## Offline checks and live acceptance
 

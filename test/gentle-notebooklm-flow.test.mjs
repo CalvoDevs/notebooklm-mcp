@@ -22,6 +22,7 @@ function fakePage(home, url, question) {
   let createCount = 1;
   let sourceMode = "confirm";
   let createTarget = url;
+  let homeRedirect;
   let listed = [];
   let onFill = () => {};
   const create = () => {
@@ -100,7 +101,7 @@ function fakePage(home, url, question) {
     url: () => location,
     async goto(target) {
       events.push(target);
-      location = target;
+      location = target === home ? homeRedirect ?? target : target;
       world = {
         button: Array.from({ length: createCount }, () => button("Create new notebook", create)),
         "a[href]": listed.map((href) => ({ href })),
@@ -115,6 +116,7 @@ function fakePage(home, url, question) {
   return {
     page, events, turns, reply, setSend: (fn) => { send = fn; },
     setCreateCount: (count) => { createCount = count; },
+    setHomeRedirect: (target) => { homeRedirect = target; },
     setTarget: (target) => { createTarget = target; }, setSourceMode: (mode) => { sourceMode = mode; },
     setLocation: (target) => { location = target; }, setListed: (links) => { listed = links; },
     setOnFill: (fn) => { onFill = fn; }, duplicateSend: () => world["button.submit-button"].push(world["button.submit-button"][0]),
@@ -131,14 +133,18 @@ async function fixture(t) {
   return { ...fake, browser };
 }
 
-test("configured stdio is lazy and dispatches the flow through the sandboxed launcher", async (t) => {
+async function configuredStdio(t, publicLanding = false) {
   const root = await mkdtemp(join(tmpdir(), "gentle-flow-stdio-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const hook = join(root, "fake-playwright.mjs");
   const entry = fileURLToPath(new URL("../dist/gentle/index.js", import.meta.url));
   const fake = `
     import assert from 'node:assert/strict';
-    const { page, events } = (${fakePage.toString()})(${JSON.stringify(home)}, ${JSON.stringify(url)}, ${JSON.stringify(question)});
+    const { page, events, setHomeRedirect, setCreateCount } = (${fakePage.toString()})(${JSON.stringify(home)}, ${JSON.stringify(url)}, ${JSON.stringify(question)});
+    if (${publicLanding}) {
+      setHomeRedirect(${JSON.stringify(`${home}trynow`)});
+      setCreateCount(0);
+    }
     let launched = false;
     export const chromium = { async launchPersistentContext(profile, options) {
       assert.equal(launched, false);
@@ -147,7 +153,8 @@ test("configured stdio is lazy and dispatches the flow through the sandboxed lau
       assert.equal(options.executablePath, ${JSON.stringify(join(root, "fake"))});
       assert.equal(options.chromiumSandbox, true);
       return { pages: () => [page], async close() {
-        assert.deepEqual(events, ${JSON.stringify([home, "create", "paste", ["fill", "Blue fixture"], "insert", ["fill", question], "send"])});
+        assert.deepEqual(events, ${JSON.stringify(publicLanding ? [home] :
+          [home, "create", "paste", ["fill", "Blue fixture"], "insert", ["fill", question], "send"])});
         process.exitCode = 23; // Prove the fake context received close at EOF.
       } };
     } };
@@ -189,9 +196,16 @@ test("configured stdio is lazy and dispatches the flow through the sandboxed lau
       code: -32602, message: "MCP error -32602: notebooklm_create accepts only optional nonblank sourceText up to 20000 characters",
     } });
     assert.deepEqual(await readdir(root), ["fake-playwright.mjs"]);
-    await expectText("notebooklm_create", { sourceText: "Blue fixture" }, JSON.stringify({ status: "ok", notebookId: id, source: "confirmed" }));
-    await expectText("notebooklm_ask", { notebookId: id, question }, JSON.stringify({ status: "ok", notebookId: id,
-      submission: "confirmed", answer: "The fixture is blue.", truncated: false }));
+    if (publicLanding) {
+      const blocked = '{"status":"user_action_required","creation":"not_attempted"}';
+      await expectText("notebooklm_create", { sourceText: "Blue fixture" }, blocked);
+      await expectText("notebooklm_create", {}, blocked);
+      await expectText("notebooklm_ask", { notebookId: id, question }, '{"status":"not_created_here","submission":"not_attempted"}');
+    } else {
+      await expectText("notebooklm_create", { sourceText: "Blue fixture" }, JSON.stringify({ status: "ok", notebookId: id, source: "confirmed" }));
+      await expectText("notebooklm_ask", { notebookId: id, question }, JSON.stringify({ status: "ok", notebookId: id,
+        submission: "confirmed", answer: "The fixture is blue.", truncated: false }));
+    }
     child.stdin.end();
     assert.ok((await lines.next()).done);
     assert.deepEqual(await closed, [23, null]);
@@ -200,6 +214,25 @@ test("configured stdio is lazy and dispatches the flow through the sandboxed lau
     child.stdin.end();
     await closed;
   }
+}
+
+test("configured stdio is lazy and dispatches the flow through the sandboxed launcher", (t) => configuredStdio(t));
+test("stdio stops on the public landing without creating or asking and still closes at EOF", (t) => configuredStdio(t, true));
+
+test("the canonical pli=1 dashboard can create but cannot be used as an ask target", async (t) => {
+  const f = await fixture(t);
+  const dashboard = `${home}?pli=1`;
+  f.setHomeRedirect(dashboard);
+  assert.deepEqual(await f.browser.createNotebook(), { status: "ok", notebookId: id, source: "not_requested" });
+  f.setLocation(dashboard);
+  assert.deepEqual(await f.browser.askNotebook(id, question), {
+    status: "untrusted_target", submission: "not_attempted",
+  });
+  f.setLocation(`${home}trynow/`);
+  assert.deepEqual(await f.browser.askNotebook(id, question), {
+    status: "user_action_required", submission: "not_attempted",
+  });
+  assert.deepEqual(f.events, [home, "create"]);
 });
 
 test("create plus pasted text and ask share one new notebook; output is bounded", async (t) => {
@@ -230,6 +263,15 @@ test("an accepted create click without a new notebook remains unknown and is nev
   const f = await fixture(t);
   f.setTarget(home);
   assert.deepEqual(await f.browser.createNotebook("not inserted"), { status: "timeout", creation: "unknown" });
+  assert.deepEqual(f.events, [home, "create"]);
+});
+
+test("a create click that redirects to the public page leaves creation unknown without retrying", async (t) => {
+  const f = await fixture(t);
+  f.setTarget(`${home}trynow`);
+  assert.deepEqual(await f.browser.createNotebook("not inserted"), {
+    status: "user_action_required", creation: "unknown",
+  });
   assert.deepEqual(f.events, [home, "create"]);
 });
 

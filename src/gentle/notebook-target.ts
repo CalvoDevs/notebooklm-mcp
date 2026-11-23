@@ -13,8 +13,11 @@ export type NotebookLocation =
 
 export function notebookLocation(url: string): NotebookLocation {
   if (url === "about:blank") return { kind: "blank" };
-  if (url.startsWith(signInOrigin)) return { kind: "sign_in" };
   // Match raw strings; URL parsing would normalize ports, escapes and path segments.
+  if (url.startsWith(signInOrigin) || url === `${NOTEBOOK_HOME}trynow` || url === `${NOTEBOOK_HOME}trynow/`) {
+    return { kind: "sign_in" };
+  }
+  if (url === `${NOTEBOOK_HOME}?pli=1`) return { kind: "home" };
   for (const home of homes) {
     if (url === home) return { kind: "home" };
     const prefix = `${home}notebook/`;

@@ -132,6 +132,61 @@ test("navigation refuses untrusted starting pages and does not accept untrusted 
   assert.deepEqual(events.slice(1), Array(untrusted.length + 2).fill(go(notebook(home))));
 });
 
+test("the exact public entry routes stop navigation and require manual action", async (t) => {
+  const { launch, stub, events } = await fixture(t);
+  const browser = await launch();
+  t.after(() => browser.close());
+  const action = { status: "user_action_required" };
+  for (const url of [`${home}trynow`, `${home}trynow/`]) {
+    stub.current = "about:blank";
+    stub.next = () => url;
+    const before = events.length;
+    assert.deepEqual(await browser.openHome(), action);
+    assert.deepEqual(await browser.openHome(), action);
+    assert.deepEqual(await browser.openNotebook(id), action);
+    assert.deepEqual(events.slice(before), [go(home)]);
+    assert.equal(stub.current, url);
+  }
+});
+
+test("only the exact canonical root with pli=1 can be a dashboard", async (t) => {
+  const { launch, stub, events } = await fixture(t);
+  const browser = await launch();
+  t.after(() => browser.close());
+  const dashboard = `${home}?pli=1`;
+  stub.current = dashboard;
+  stub.next = () => dashboard;
+  assert.deepEqual(await browser.openHome(), ok);
+  assert.deepEqual(await browser.openNotebook(id), badTarget);
+  assert.equal(stub.current, dashboard);
+  assert.deepEqual(events.slice(1), [go(home), go(notebook(home))]);
+});
+
+test("public entry and dashboard URL variants remain untrusted before and after navigation", async (t) => {
+  const { launch, stub, events } = await fixture(t);
+  const browser = await launch();
+  t.after(() => browser.close());
+  const untrusted = [
+    `${home}trynow?pli=1`, `${home}trynow/#section`, `${home}trynow//`, `${home}trynow/other`,
+    `${redirectHome}trynow`, `${redirectHome}?pli=1`, "https://elsewhere.invalid/?pli=1",
+    "http://notebook.google.com/trynow", "https://notebook.google.com:443/?pli=1",
+    `${home}?pli=0`, `${home}?pli=%31`, `${home}?pli=1&x=1`, `${home}?pli=1&pli=1`,
+    `${home}?pli=1#`, `${notebook(home)}?pli=1`,
+  ];
+  for (const url of untrusted) {
+    const before = events.length;
+    stub.current = url;
+    assert.deepEqual(await browser.openHome(), badTarget, url);
+    assert.equal(stub.current, url);
+    assert.deepEqual(events.slice(before), []);
+    stub.current = "about:blank";
+    stub.next = () => url;
+    assert.deepEqual(await browser.openHome(), badTarget, url);
+    assert.equal(stub.current, url);
+    assert.deepEqual(events.slice(before), [go(home)]);
+  }
+});
+
 test("manual authentication and navigation timeouts do not disclose URLs or retry", async (t) => {
   const { launch, stub, events } = await fixture(t);
   const browser = await launch();
