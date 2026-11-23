@@ -37,6 +37,8 @@ function fakePage(home, url, question, language = "en") {
   let listed = [];
   let onFill = () => {};
   let onPaste = () => {};
+  let editorControls;
+  let insertPolls = 0;
   let chooserPolls = 0;
   let chooserOnNavigation;
   const create = () => {
@@ -110,9 +112,12 @@ function fakePage(home, url, question, language = "en") {
         world['[role="dialog"]'] = [];
       }
     });
-    world['[role="dialog"]'] = [node({ querySelectorAll: (s) => s === "textarea" ? [pasted] : [
-      button("Atrás", () => events.push("back")), insert, close,
-    ] })];
+    world['[role="dialog"]'] = [node({ querySelectorAll: (s) => {
+      const [fields, buttons] = editorControls?.(insertPolls) ?? [1, 1];
+      return s === "textarea" ? Array(fields).fill(pasted) : [
+        button("Atrás", () => events.push("back")), ...Array(buttons).fill(insert), close,
+      ];
+    } })];
   }
   function setNotebook() {
     world = {
@@ -131,6 +136,7 @@ function fakePage(home, url, question, language = "en") {
       createPolls++;
       if (createControls) world.button = Array.from({ length: createControls(createPolls) }, () => button(labels.create, create));
     }
+    if (arg?.operation === "insert") insertPolls++;
     if (arg?.operation === "sources" && chooserPolls && --chooserPolls === 0) chooser();
     const keys = ["location", "document", "HTMLTextAreaElement", "getComputedStyle"];
     const saved = keys.map((key) => Object.getOwnPropertyDescriptor(globalThis, key));
@@ -185,6 +191,8 @@ function fakePage(home, url, question, language = "en") {
     delayChooser: (polls) => { chooserPolls = polls; },
     setChooserNavigation: (options) => { chooserPolls = Infinity; chooserOnNavigation = options; },
     setOnPaste: (fn) => { onPaste = fn; },
+    setEditorControls: (fn) => { editorControls = fn; }, insertPolls: () => insertPolls,
+    dropInsert: () => { editorControls = () => [1, 0]; },
     setOnFill: (fn) => { onFill = fn; }, duplicateSend: () => chatButtons.push(Object.assign({}, submit)),
     removeChatSend: () => { chatButtons.length = 0; world.button = [otherSend]; },
   };
@@ -576,6 +584,35 @@ test("browser navigation and mutations share the same exclusive action boundary"
   assert.deepEqual(await f.browser.askNotebook(id, question), { status: "busy", submission: "not_attempted" });
   assert.deepEqual(await create, { status: "ok", notebookId: id, source: "not_requested" });
   assert.deepEqual(f.events, [home, "create"]);
+});
+
+test("insert waits for a delayed textarea or button and fills only when both are present", async (t) => {
+  for (const initial of [[0, 0], [0, 1], [1, 0]]) {
+    const f = await fixture(t, "es", chooserTiming);
+    f.setEditorControls((poll) => poll < 3 ? initial : [1, 1]);
+    assert.deepEqual(await f.browser.createNotebook("Fixture"), { status: "ok", notebookId: id, source: "confirmed" });
+    assert.equal(f.insertPolls(), 3);
+    assert.deepEqual(f.events, [home, "create", "paste", ["fill", "Fixture"], "insert"]);
+  }
+});
+
+test("insert times out without filling if the paste controls never appear", async (t) => {
+  const f = await fixture(t, "es");
+  f.setEditorControls(() => [0, 0]);
+  assert.deepEqual(await f.browser.createNotebook("Fixture"), { status: "timeout", notebookId: id, source: "not_attempted" });
+  assert.ok(f.insertPolls() > 1);
+  assert.deepEqual(f.events, [home, "create", "paste"]);
+});
+
+test("insert stops on ambiguous controls or when the input handler removes Insert", async (t) => {
+  for (const counts of [[2, 0], [0, 2], [1, 1]]) {
+    const f = await fixture(t, "es");
+    f.setEditorControls(() => counts);
+    f.setOnFill(f.dropInsert);
+    assert.deepEqual(await f.browser.createNotebook("Fixture"), { status: "ui_unavailable", notebookId: id, source: "not_attempted" });
+    assert.equal(f.insertPolls(), 1);
+    assert.deepEqual(f.events, counts[0] === 1 ? [home, "create", "paste", ["fill", "Fixture"]] : [home, "create", "paste"]);
+  }
 });
 
 test("an unconfirmed insert preserves the created ID without retrying", async (t) => {

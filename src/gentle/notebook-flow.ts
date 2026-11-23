@@ -147,12 +147,18 @@ export function notebookFlow(
       const pasteFailure = redirected(target, paste.href);
       if (pasteFailure) return fail(pasteFailure);
       if (!paste.attempted) return fail(paste.state === "expired" ? "timeout" : "ui_unavailable");
-      source = "unknown";
-      const insert = await ui(target, "insert", sourceText);
-      if (!insert.attempted) source = "not_attempted";
-      const insertFailure = redirected(target, insert.href);
-      if (insertFailure) return fail(insertFailure);
-      if (!insert.attempted) return fail(insert.state === "expired" ? "timeout" : "ui_unavailable");
+      let insert;
+      for (;;) {
+        source = "unknown";
+        insert = await ui(target, "insert", sourceText);
+        if (!insert.attempted) source = "not_attempted";
+        const insertFailure = redirected(target, insert.href);
+        if (insertFailure) return fail(insertFailure);
+        if (insert.attempted) break;
+        if (insert.state !== "missing") return fail(insert.state === "expired" ? "timeout" : "ui_unavailable");
+        await wait();
+        if (Date.now() >= expires) return fail("timeout");
+      }
       for (;;) {
         const current = await ui(target, "sources");
         const failure = redirected(target, current.href);

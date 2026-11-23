@@ -82,9 +82,18 @@ export function notebookUi({ href, alternateHref, addSourceSuffix, operation, te
     button = matches[0];
   }
   if (operation === "paste" && dialog && sources.length === 0) button = named(dialog, copied);
-  if (operation === "insert" && dialog && sources.length === 0) {
-    button = named(dialog, insert);
-    input = one(query(dialog, "textarea"));
+  if (operation === "insert") {
+    if (!dialog || sources.length !== 0 || text === undefined) return result("unavailable");
+    const buttons = matchingButtons(dialog, insert);
+    const fields = query(dialog, "textarea");
+    if (buttons.length > 1 || fields.length > 1) return result("unavailable");
+    input = fields[0];
+    if (input && (!(input instanceof HTMLTextAreaElement) || !enabled(input) || input.readOnly || input.value !== "")) {
+      return result("unavailable");
+    }
+    // Only missing controls in a unique dialog are safe to poll. No text has been written.
+    if (!buttons.length || !input) return result("missing");
+    button = buttons[0];
   }
   if (operation === "dismiss" && dialog && named(dialog, copied)) button = named(dialog, ["Close", "Cerrar"]);
   if (operation === "send" && dialogs.length === 0) {
@@ -93,10 +102,11 @@ export function notebookUi({ href, alternateHref, addSourceSuffix, operation, te
     button = form && chatSend(form);
   }
   if (!button) return result("missing");
+  const blocked = operation === "insert" ? "unavailable" : "missing";
   if (text !== undefined) {
-    if (!(input instanceof HTMLTextAreaElement) || !enabled(input) || input.readOnly || input.value !== "") return result("missing");
+    if (!(input instanceof HTMLTextAreaElement) || !enabled(input) || input.readOnly || input.value !== "") return result(blocked);
     const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
-    if (!setValue) return result("missing");
+    if (!setValue) return result(blocked);
     if (!allowed()) return result(atTarget() ? "expired" : "redirect");
     setValue.call(input, text);
     input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -108,14 +118,14 @@ export function notebookUi({ href, alternateHref, addSourceSuffix, operation, te
       : operation === "insert" && dialog && one(currentDialogs) === dialog &&
         query(document, ".single-source-container").length === 0 && named(dialog, insert);
     if (!atTarget()) return result("redirect");
-    if (current !== button || field !== input || input.value !== text) return result("missing");
+    if (current !== button || field !== input || input.value !== text) return result(blocked);
     if (operation === "send") {
       const currentTurns = query(document, ".from-user-container, .to-user-container");
       if (currentTurns.length !== prior.length || prior.some((node, index) =>
         currentTurns[index] !== node || (node as HTMLElement).innerText !== priorTexts[index])) return result("missing");
     }
   }
-  if (!enabled(button)) return result("missing");
+  if (!enabled(button)) return result(blocked);
   if (!allowed()) return result(atTarget() ? "expired" : "redirect");
   button.click();
   return { ...result("ready", true), prior, priorTexts, knownIds, sourceCount: sources.length };
