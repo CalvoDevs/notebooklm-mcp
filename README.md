@@ -366,12 +366,18 @@ All configuration is via environment variables and tool parameters. There is no 
 ## Development
 
 ```bash
-npm run build      # tsc + chmod +x dist/index.js
-npm run dev        # tsx watch src/index.ts
-npm run lint       # eslint src
-npm run format     # prettier --write src
-npm run check      # format:check + lint + build
+npm run build         # tsc + chmod +x dist/index.js
+npm run dev           # tsx watch src/index.ts
+npm run lint          # lint src with Bun
+npm run lint:fix      # apply available lint fixes
+npm run format        # format src with Bun
+npm run format:check  # check formatting without writing files
+npm run typecheck     # check TypeScript types without writing dist
+npm run check         # format:check + lint + typecheck
 ```
+
+The lint, format, typecheck, and check scripts require Bun 1.5 or later.
+Installing and running the server with Node.js does not require Bun.
 
 The build is type-safe with no `any` casts; DOM types are enabled for in-page evaluations.
 

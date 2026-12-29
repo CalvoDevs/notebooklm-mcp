@@ -13,11 +13,12 @@
     "dev": "tsx watch src/index.ts",
     "prepare": "npm run build",
     "test": "tsx src/index.ts",
-    "lint": "eslint src",
-    "lint:fix": "eslint src --fix",
-    "format": "prettier --write src",
-    "format:check": "prettier --check src",
-    "check": "npm run format:check && npm run lint && npm run build"
+    "lint": "bun lint --no-script src",
+    "lint:fix": "bun lint --no-script --fix src",
+    "format": "bun fmt --no-script src",
+    "format:check": "bun fmt --no-script --check src",
+    "typecheck": "bun check --no-script",
+    "check": "npm run format:check && npm run lint && npm run typecheck"
   },
   "keywords": [
     "mcp",
