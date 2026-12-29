@@ -8,11 +8,16 @@ function isPrivateOwner(stat: Stats): boolean {
 
 /** Allocate only a new root or reopen one this integration previously provisioned. */
 export async function prepareBrowserProfile(root: string): Promise<string> {
-  if (!isAbsolute(root) || normalize(root) !== root || root === parse(root).root || root.endsWith("/")) {
+  if (
+    !isAbsolute(root) ||
+    normalize(root) !== root ||
+    root === parse(root).root ||
+    root.endsWith("/")
+  ) {
     throw new Error("Invalid profile root");
   }
   const parent = dirname(root);
-  if (await realpath(parent) !== parent) throw new Error("Profile parent must be canonical");
+  if ((await realpath(parent)) !== parent) throw new Error("Profile parent must be canonical");
 
   const profile = join(root, "browser");
   const marker = join(root, ".gentle-notebooklm-profile-v1");
@@ -32,8 +37,10 @@ export async function prepareBrowserProfile(root: string): Promise<string> {
   }
 
   const markerStat = await lstat(marker);
-  if (!markerStat.isFile() || !isPrivateOwner(markerStat)) throw new Error("Unprovisioned profile root");
+  if (!markerStat.isFile() || !isPrivateOwner(markerStat))
+    throw new Error("Unprovisioned profile root");
   const profileStat = await lstat(profile);
-  if (!profileStat.isDirectory() || !isPrivateOwner(profileStat)) throw new Error("Unsafe profile directory");
+  if (!profileStat.isDirectory() || !isPrivateOwner(profileStat))
+    throw new Error("Unsafe profile directory");
   return profile;
 }

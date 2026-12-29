@@ -1,7 +1,12 @@
 import { isAbsolute } from "node:path";
 import { chromium, type BrowserContext, type LaunchOptions, type Page } from "playwright-core";
 import { prepareBrowserProfile } from "./browser-profile.js";
-import { notebookFlow, type AskResult, type CreateResult, type FlowTiming } from "./notebook-flow.js";
+import {
+  notebookFlow,
+  type AskResult,
+  type CreateResult,
+  type FlowTiming,
+} from "./notebook-flow.js";
 import { isNotebookId, NOTEBOOK_HOME, notebookLocation } from "./notebook-target.js";
 import type { NotebookPage } from "./notebook-ui.js";
 
@@ -40,17 +45,23 @@ function browserError(code: string, message: string): Error {
 export async function launchGentleBrowser(
   config: GentleBrowserConfig,
   launch: Launch = (profile, options) => chromium.launchPersistentContext(profile, options),
-  timing: FlowTiming = { timeoutMs: 45_000, createTimeoutMs: 90_000, intervalMs: 250 },
+  timing: FlowTiming = { timeoutMs: 45_000, createTimeoutMs: 90_000, intervalMs: 250 }
 ): Promise<GentleBrowser> {
   if (!isAbsolute(config.executablePath)) {
-    throw browserError("launch_failed", "Set an absolute path to a sandbox-capable Chromium executable.");
+    throw browserError(
+      "launch_failed",
+      "Set an absolute path to a sandbox-capable Chromium executable."
+    );
   }
 
   let profile: string;
   try {
     profile = await prepareBrowserProfile(config.profileRoot);
   } catch {
-    throw browserError("profile_unavailable", "Use a new or previously provisioned dedicated browser directory.");
+    throw browserError(
+      "profile_unavailable",
+      "Use a new or previously provisioned dedicated browser directory."
+    );
   }
 
   let context: NavigationContext | undefined;
@@ -64,7 +75,7 @@ export async function launchGentleBrowser(
     });
     const pages = context.pages();
     if (pages.length > 1) throw new Error("Unexpected pre-existing tabs");
-    page = pages[0] ?? await context.newPage();
+    page = pages[0] ?? (await context.newPage());
   } catch {
     await context?.close().catch(() => {});
     throw browserError("launch_failed", "Could not launch the dedicated sandboxed browser.");
@@ -74,7 +85,10 @@ export async function launchGentleBrowser(
   let busy = false;
   let closing: Promise<void> | undefined;
 
-  async function exclusive<T>(failure: (status: "navigation_failed" | "busy") => T, action: () => Promise<T>): Promise<T> {
+  async function exclusive<T>(
+    failure: (status: "navigation_failed" | "busy") => T,
+    action: () => Promise<T>
+  ): Promise<T> {
     if (closing) return failure("navigation_failed");
     if (busy) return failure("busy");
     busy = true;
@@ -90,7 +104,10 @@ export async function launchGentleBrowser(
     const before = notebookLocation(startingUrl);
     if (before.kind === "sign_in") return { status: "user_action_required" };
     // The add-source variant is for the created notebook flow, not navigation.
-    if (before.kind === "untrusted" || (before.kind === "notebook" && before.href !== startingUrl)) {
+    if (
+      before.kind === "untrusted" ||
+      (before.kind === "notebook" && before.href !== startingUrl)
+    ) {
       return { status: "untrusted_target" };
     }
 
@@ -104,7 +121,10 @@ export async function launchGentleBrowser(
     const destination = page.url();
     const after = notebookLocation(destination);
     if (after.kind === "sign_in") return { status: "user_action_required" };
-    if (after.kind === "untrusted" || (after.kind === "notebook" && (after.id !== id || after.href !== destination))) {
+    if (
+      after.kind === "untrusted" ||
+      (after.kind === "notebook" && (after.id !== id || after.href !== destination))
+    ) {
       return { status: "untrusted_target" };
     }
     if (failed || closing) return { status: "navigation_failed" };
@@ -116,12 +136,23 @@ export async function launchGentleBrowser(
   const navFailure = (status: "navigation_failed" | "busy"): NavigationResult => ({ status });
   return {
     openHome: () => exclusive(navFailure, () => navigate()),
-    openNotebook: (id) => isNotebookId(id)
-      ? exclusive(navFailure, () => navigate(id)) : Promise.resolve({ status: "untrusted_target" }),
-    createNotebook: (sourceText) => exclusive<CreateResult>((status) => ({ status, creation: "not_attempted" }), () => flow.create(sourceText)),
-    askNotebook: (id, question) => exclusive<AskResult>((status) => ({ status, submission: "not_attempted" }), () => flow.ask(id, question)),
-    close: () => closing ??= activeContext.close().catch(() => {
-      throw browserError("close_failed", "Could not close the dedicated browser.");
-    }),
+    openNotebook: (id) =>
+      isNotebookId(id)
+        ? exclusive(navFailure, () => navigate(id))
+        : Promise.resolve({ status: "untrusted_target" }),
+    createNotebook: (sourceText) =>
+      exclusive<CreateResult>(
+        (status) => ({ status, creation: "not_attempted" }),
+        () => flow.create(sourceText)
+      ),
+    askNotebook: (id, question) =>
+      exclusive<AskResult>(
+        (status) => ({ status, submission: "not_attempted" }),
+        () => flow.ask(id, question)
+      ),
+    close: () =>
+      (closing ??= activeContext.close().catch(() => {
+        throw browserError("close_failed", "Could not close the dedicated browser.");
+      })),
   };
 }
